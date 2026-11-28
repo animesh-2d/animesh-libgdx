@@ -189,9 +189,34 @@ accepts `null` *and* an empty array; any other length than `0` or `vertexCount` 
 treating the empty array as a mismatch made every MeshPlayer group of a normal (attachment-free)
 export fail to build, so the player drew nothing at all (`VatMeshDataStepMaskTest`).
 
-> **Binary `.vat` files** do not carry the step mask yet (the container format has no block for
-> it); attachments exported through `VatExporter` therefore still blend between frames. Use the
-> JSON export path (`MeshPlayer` / `MeshExportLoader`) for attachment switching.
+### The `frameTimes` switch pair (editor JSON 7)
+
+The editor no longer needs the mask to describe a switch. A **gated** attachment is a bone whose
+baked matrix has scale 0 while it is off — position and orientation are kept, so its weighted
+vertices collapse onto the bone centre and no NaN can appear — and the switch itself is a
+**zero-length pair** in `frameTimes`: two neighbouring frames with the same timestamp, the earlier
+one holding the old state, the later one the new state. Because no time passes between them, no
+renderer can land between the two states:
+
+| path | how the switch survives |
+|------|-------------------------|
+| `MeshExportLoader` → `VatSkinBaker` / `VatPoseBaker` | both keep the authored `frameTimes` (`MeshClipLoader` hands them to the pose baker as well) |
+| `VatAnimationData.frameAt` | binary search takes the **later** index on an equal time (`<=`); a span ≤ 1e-6 s gives `t = 0` |
+| `VatAnimationData.wrapFrame` | an instance phase that lands inside the pair is moved onto the pair's earlier frame |
+| shader | nothing to do — a scale-0 matrix collapses its vertices instead of mixing states |
+| `.vat` write / read | the time block is stored verbatim, so a loaded clip re-derives the switch |
+| `VatAnimationBlender` | its output timeline is **uniform**, so it has to materialise step flags — `isStepFrame()` folds the mask and the pair together |
+
+The pair is always **interior** (a clip never starts or ends inside a state change), pairs never
+overlap, and every other time is non-decreasing. `VatAnimationData.isSwitchSample(int)` /
+`hasSwitchSamples()` expose the rule; `hasStepFrames()` and `isStepFrame(int)` report a pair as a
+step, which is exactly what `VatFrameStepTexture`, `VatInstancedMesh` and `VatAnimationBlender`
+consume — no format version bump, no shader change. A writer must never drop the duplicated
+entries.
+
+The JSON **mask** (`stepVertices` + `stepFrames`) keeps working where the editor writes it, so
+existing exports are unchanged. The binary `.vat` container still has no block for it — with a
+switch pair it no longer needs one.
 
 ## 3c. Model texture (optional)
 
@@ -311,6 +336,11 @@ them to the per-corner layout and both VAT bake paths (`VatSkinBaker.meshData(..
 `VatPoseBaker.bake(...)`) carry them into `VatMeshData.uvs()`. Exports without a texture are
 unchanged apart from the version number.
 
+**Version 7** adds the gated attachment pose (§3b): an attachment bone is baked with scale 0 instead
+of 1, and a switch is expressed as a zero-length pair in `frameTimes` (see *The `frameTimes` switch
+pair* above). Nothing else changes — the bump only states that duplicated times are legal, so
+version 5 and 6 files keep loading exactly as before and no `VatFormat` version changed.
+
 ### Baked frame density (rotations!)
 
 The shader only blends the two **baked** frames around the current time. With two authored
@@ -361,7 +391,8 @@ have no mesh/skin context.
   (shortest path) and the rest is lerped; a collapsed (zero-scale) bone falls back to an
   element-wise lerp, so a hidden attachment cannot produce NaN;
 * per-frame colour strips are lerped channel-wise when **both** clips carry one for the same vertex
-  count; step frames are OR-ed, so attachments keep snapping;
+  count; step frames are OR-ed, so attachments keep snapping (a step is either the export's per-frame
+  mask or a `frameTimes` switch pair — see `VatAnimationData.isStepFrame(int)`);
 * `looping` of the result is `from.looping() || to.looping()`.
 
 **One shared skin per export.** A hand-animated vertex gets its own synthetic matrix row

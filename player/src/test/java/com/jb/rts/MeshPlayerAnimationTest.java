@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -90,6 +91,29 @@ class MeshPlayerAnimationTest {
     @Test
     void negativeTimeIsTreatedAsTheClipStart() {
         assertEquals(0f, MeshPlayer.frameIndex(oneSecondClip(true), -2f), EPS);
+    }
+
+    /**
+     * The editor marks an attachment switch by making two neighbouring frames share a timestamp
+     * (a gated bone is collapsed to size 0 from the later one on). The player must land on the
+     * <b>later</b> frame at that instant and never return an index inside the pair — otherwise the
+     * shader would blend the placed and the collapsed pose and draw the attachment at half size.
+     */
+    @Test
+    void aSwitchPairReachesTheGpuAsTheLaterFrame() {
+        VatAnimationData anim = new VatAnimationData("gate", 1, 4, 2f, false,
+            new float[]{0f, 0.5f, 0.5f, 1f}, new float[1 * 4 * 16]);
+
+        assertTrue(anim.isSwitchSample(2), "frames 1 and 2 share 0.5 s");
+        assertEquals(0.5f, MeshPlayer.frameIndex(anim, 0.25f), EPS, "still ramping to the old state");
+        assertEquals(2f, MeshPlayer.frameIndex(anim, 0.5f), EPS,
+            "on the shared timestamp the new state wins, so the switch is a single step");
+
+        for (float t = 0f; t < 1f; t += 0.01f) {
+            float frame = MeshPlayer.frameIndex(anim, t);
+            assertFalse(frame > 1f + 1e-3f && frame < 2f - 1e-3f,
+                "t=" + t + " returned " + frame + ", inside the zero-length pair");
+        }
     }
 
     /**

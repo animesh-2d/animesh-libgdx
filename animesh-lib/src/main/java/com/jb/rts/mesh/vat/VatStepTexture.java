@@ -23,6 +23,11 @@ import java.nio.ByteBuffer;
  * {@code x = vertex % rowLength}, {@code y = vertex / rowLength}, with
  * {@code rowLength = min(vertexCount, 2048)}. A mesh without attachments simply
  * does not create this texture ({@code u_hasStep = 0}).
+ *
+ * <p>The vertex flag alone does not snap anything: the shader also needs a flagged <b>frame</b>
+ * ({@link VatFrameStepTexture}, {@code u_hasStepFrames}). Both masks are only produced by the JSON
+ * export path — a clip whose switch is expressed by a zero-length {@code frameTimes} pair needs
+ * neither, because {@link VatAnimationData#frameAt(float)} never lands inside the pair.
  */
 public final class VatStepTexture implements Disposable {
 

@@ -22,6 +22,13 @@ import java.nio.ByteBuffer;
  * <p>Layout: {@code x = frame % rowLength}, {@code y = frame / rowLength}, with
  * {@code rowLength = min(frameCount, 2048)}. A clip without state changes does
  * not create the texture ({@code u_hasStepFrames = 0}).
+ *
+ * <p>The flags are taken from {@link VatAnimationData#isStepFrame(int)}, which unifies the two
+ * ways an export can describe a switch: the per-frame mask of the mesheditor JSON
+ * ({@code "stepFrames"}) and a zero-length pair in {@link VatAnimationData#frameTimes()} — two
+ * frames with the same timestamp, the only marker a {@code .vat} file or a blended clip carries.
+ * Both must end up here, otherwise a gated attachment would be interpolated through a half-size
+ * state (see {@link VatAnimationData#isSwitchSample(int)}).
  */
 public final class VatFrameStepTexture implements Disposable {
 

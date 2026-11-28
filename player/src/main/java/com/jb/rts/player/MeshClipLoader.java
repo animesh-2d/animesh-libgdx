@@ -255,8 +255,10 @@ public final class MeshClipLoader {
 
     /**
      * Nominal frame rate for the <b>pose-fallback</b> bake only (exports without a skin block).
-     * Those poses carry no keyframe times, so choosing {@code fps} this way keeps the fallback at
-     * {@link #ANIM_SECONDS} instead of an arbitrary length.
+     * It is the grid the animation falls back to when the export has no {@code frameTimes};
+     * choosing it this way keeps such a fallback at {@link #ANIM_SECONDS} instead of an arbitrary
+     * length. Authored times, when present, take precedence (see
+     * {@code VatPoseBaker.bake(..., frameTimes, ...)}).
      */
     private static float frameRate(int frameCount) {
         return frameCount > 1 ? (frameCount - 1) / ANIM_SECONDS : 1f;
@@ -357,9 +359,16 @@ public final class MeshClipLoader {
                 if (attachmentSteps != null && attachmentSteps.length != frames.size()) {
                     attachmentSteps = null;
                 }
+                // Authored keyframe times keep the export's speed and carry the editor's
+                // zero-length attachment switch pairs (the pose path has no step mask to fall
+                // back on, because a .vat container cannot store one).
+                float[] frameTimes = e.animationFrameTimes.get(name);
+                if (frameTimes != null && frameTimes.length != frames.size()) {
+                    frameTimes = null;
+                }
                 VatPoseBaker.Result baked = VatPoseBaker.bake(
                     e.name + "_" + name, frames, e.palette, frameRate(frames.size()),
-                    e.stepVertices, attachmentSteps, e.uvs);
+                    frameTimes, e.stepVertices, attachmentSteps, e.uvs);
                 group = new VatInstancedMesh(baked.mesh(), baked.animation(), copies,
                     textureFor(baked.mesh()));
                 Gdx.app.log("MeshClipLoader", "  -> VAT pose group '" + name + "' created ("

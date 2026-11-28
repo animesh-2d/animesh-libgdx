@@ -40,6 +40,15 @@ import java.util.List;
  *
  * <p>All scalars are big-endian (written with {@link DataOutputStream}). The matrix block is the
  * exact array that is uploaded to the GPU — no conversion happens at load time.
+ *
+ * <h3>Attachment switches need no mask block</h3>
+ * The container stores no per-frame step mask and it does not need one: the mesheditor marks an
+ * attachment switch with a <b>zero-length pair</b> in the keyframe times (two frames with the same
+ * timestamp, see {@link VatAnimationData#isSwitchSample(int)}). The time block is written and read
+ * verbatim, so a loaded clip re-derives its steps from the pair and
+ * {@link VatAnimationData#isStepFrame(int)} keeps snapping. Writing a clip therefore must keep the
+ * duplicated entries — dropping them would silently bring back the smooth grow/shrink of gated
+ * attachments — and the format version does not change for it.
  */
 public final class VatFile {
 

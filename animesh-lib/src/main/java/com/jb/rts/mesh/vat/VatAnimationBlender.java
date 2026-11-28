@@ -31,7 +31,10 @@ import com.badlogic.gdx.math.Vector3;
  *       channel when <b>both</b> clips carry a strip for the same vertex count; a clip without
  *       one keeps the static {@code a_color} colours, which cannot be blended on the CPU.</li>
  *   <li><b>Attachment step frames</b> are OR-ed: a frame that snapped in either clip keeps
- *       snapping, so an attachment never grows or shrinks smoothly.</li>
+ *       snapping, so an attachment never grows or shrinks smoothly. A step is recognised both
+ *       from the export's per-frame mask and from a zero-length {@code frameTimes} pair
+ *       ({@link VatAnimationData#isSwitchSample(int)}), so clips loaded from {@code .vat} files
+ *       keep their instant switches.</li>
  * </ul>
  *
  * <h3>Limitations</h3>
@@ -244,7 +247,16 @@ public final class VatAnimationBlender {
 
     // ------------------------------------------------------------------ step frames
 
-    /** ORs the attachment step flags of both clips; {@code null} when neither has any. */
+    /**
+     * ORs the attachment step flags of both clips; {@code null} when neither has any.
+     *
+     * <p>{@link VatAnimationData#isStepFrame(int)} folds in <b>both</b> switch markers: the per
+     * frame mask of a JSON export and a zero-length {@code frameTimes} pair
+     * ({@link VatAnimationData#isSwitchSample(int)}) — the only marker a loaded {@code .vat} file
+     * or a pose bake carries. Both are needed here: without a flag on the output frame, the
+     * blended clip's uniform timeline would interpolate the collapsed (size 0) and the placed
+     * matrix of a gated attachment and show it at half size.
+     */
     private static boolean[] blendStepFrames(VatAnimationData from, VatAnimationData to, int frames) {
         if (!from.hasStepFrames() && !to.hasStepFrames()) return null;
         boolean[] steps = new boolean[frames];

@@ -890,6 +890,14 @@ public class MeshPlayer extends PlayerScreen {
      * {@code floor(f) + 1} back to frame 0 with a blend weight of {@code 0}, so the last frame is
      * shown in full and the clip never interpolates from the last pose back to the first.
      *
+     * <p>This method is the player's <b>only</b> time-to-frame conversion. Never derive a frame
+     * from {@code fps * seconds} anywhere else: {@code fps} is nominal metadata, the keyframe
+     * times are the real timeline. {@link VatAnimationData#frameAt(float)} also keeps the
+     * mesheditor's zero-length attachment <b>switch pairs</b> out of the result (it returns the
+     * pair's later index on a duplicated timestamp), so a gated attachment changes state in one
+     * step; the snap weight itself is applied by the shader from the clip's step flags
+     * ({@link VatAnimationData#isStepFrame(int)}).
+     *
      * @param animation baked animation of the row being drawn
      * @param seconds   time since the row was selected, in seconds (may be any non-negative value)
      * @return fractional frame index for {@code a_instanceFrame} ({@code 0 .. frameCount-1})

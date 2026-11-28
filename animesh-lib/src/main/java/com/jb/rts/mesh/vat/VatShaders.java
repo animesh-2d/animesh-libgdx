@@ -42,6 +42,15 @@ import com.badlogic.gdx.graphics.glutils.ShaderProgram;
  * {@link #UNIFORM_TEXTURE} (texture unit 4) and multiplies it by that tint; fully transparent
  * texels are discarded. Untextured meshes are byte-identical to the previous shader behaviour.
  *
+ * <h3>Gated attachments (size 0)</h3>
+ * A <b>gated</b> attachment is a bone whose baked matrix has scale&nbsp;0 for the frames in which
+ * it is "off": the position and orientation are kept, so every vertex weighted to it collapses
+ * exactly onto the bone centre instead of vanishing to the origin. The shader needs no special
+ * case for that — a zero-length column pair cannot produce a NaN, it just draws the collapsed
+ * geometry. What it <em>must</em> not do is interpolate between a collapsed and a placed bone,
+ * which is why {@link VatAnimationData#isStepFrame(int)} marks the switch frames: a flagged
+ * interval snaps to {@code t = 0} (the earlier frame) instead of mixing both states.
+ *
  * <h3>Texture layout reminder</h3>
  * {@code x = frame*4 + column}, {@code y = bone} — one {@code RGBA32F} texel per matrix column,
  * four columns per frame (see {@link VatFormat}). Column 2 of an affine 2D matrix is always

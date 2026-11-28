@@ -6,6 +6,7 @@ import com.badlogic.gdx.math.Vector3;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -168,6 +169,43 @@ class VatAnimationBlenderTest {
         assertEquals(3, blended.stepFrames().length);
     }
 
+    /**
+     * The editor's new attachment gate needs no {@code stepFrames} mask: the switch is a
+     * zero-length pair in {@code frameTimes}. The blended clip has a <b>uniform</b> timeline of its
+     * own, so it must materialise the flags from that pair — otherwise the GPU would interpolate
+     * the placed and the collapsed matrix and draw the attachment at half size.
+     */
+    @Test
+    void blend_keepsTheSwitchPairWithoutAnyMask() {
+        VatAnimationData walk = gated("walk", 0f);
+        VatAnimationData run = gated("run", 10f);
+
+        assertEquals(0, walk.stepFrames().length, "no mask on either side");
+        assertEquals(0, run.stepFrames().length);
+        assertTrue(walk.hasSwitchSamples());
+
+        VatAnimationData blended = VatAnimationBlender.blend(walk, run, 0.5f);
+
+        assertTrue(blended.hasStepFrames(),
+            "the uniform output timeline must snap at the switch even without a mask");
+
+        // Every output frame is either fully placed (scale 1) or fully gated (scale 0).
+        Matrix4 matrix = new Matrix4();
+        Vector3 scale = new Vector3();
+        int firstGated = -1;
+        for (int frame = 0; frame < blended.frameCount(); frame++) {
+            blended.boneMatrix(0, frame, matrix).getScale(scale);
+            float s = scale.x;
+            assertTrue(Math.abs(s) < EPS || Math.abs(s - 1f) < EPS,
+                "frame " + frame + " has scale " + s + ": a half-size attachment would be visible");
+            if (firstGated < 0 && Math.abs(s) < EPS) firstGated = frame;
+        }
+        assertTrue(firstGated > 0, "the clip must switch from placed to gated at some frame");
+        assertTrue(blended.isStepFrame(firstGated),
+            "the interval that ends at the first gated frame must snap");
+        assertFalse(blended.isStepFrame(firstGated - 1));
+    }
+
     @Test
     void blend_withoutAnyColourStripHasNone() {
         VatAnimationData from = translated("from", 2, 1f, 0f, 1f);
@@ -201,6 +239,24 @@ class VatAnimationBlenderTest {
     /** Clip whose matrices start at {@code startX} (used to give blend sources a fixed timing). */
     private static VatAnimationData timed(String name, int frames, float duration, float startX) {
         return translated(name, frames, duration, startX, startX + 100f);
+    }
+
+    /**
+     * Five-frame clip with one bone that is placed (scale 1, at {@code x}) up to frame 2 and gated
+     * (scale 0, collapsed onto {@code x}) from frame 3 on. Frames 2 and 3 share {@code 0.5 s}, the
+     * editor's zero-length switch pair; {@code x} keeps two clips apart so their blend is visible.
+     */
+    private static VatAnimationData gated(String name, float x) {
+        float[] times = {0f, 0.25f, 0.5f, 0.5f, 1f};
+        float[] matrices = new float[VatFormat.matrixFloatCount(1, times.length)];
+        Matrix4 placed = new Matrix4().idt().translate(x, 0f, 0f);
+        Matrix4 off = new Matrix4().idt().translate(x, 0f, 0f).scale(0f, 0f, 1f);
+        for (int frame = 0; frame < times.length; frame++) {
+            Matrix4 matrix = frame >= 3 ? off : placed;
+            System.arraycopy(matrix.val, 0, matrices,
+                VatFormat.matrixFloatOffset(0, frame, times.length), VatFormat.FLOATS_PER_MATRIX);
+        }
+        return new VatAnimationData(name, 1, times.length, 4f, true, times, matrices);
     }
 
     /** Single-frame clip rotating bone 0 around z by {@code degrees}. */

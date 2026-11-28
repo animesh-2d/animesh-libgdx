@@ -25,6 +25,24 @@ import com.badlogic.gdx.math.Matrix4;
  * those times ({@link #frameTimes()}, seconds) and {@link #frameAt(float)} converts seconds into
  * the fractional frame index by interpolating between keyframe times. When a file has no
  * per-frame times the animation is treated as a uniform {@code fps} grid.
+ *
+ * <h3>Zero-length pairs = an instant switch</h3>
+ * Two neighbouring frames may share a timestamp ({@code frameTimes[i] == frameTimes[i + 1]}).
+ * The mesheditor writes such a pair wherever a <b>gated attachment</b> (geometry that is either
+ * placed on a slot or collapsed to size 0) appears or disappears: frame {@code i} is the last
+ * frame of the old state, frame {@code i + 1} the first frame of the new one. No time passes
+ * between the two, so {@link #frameAt(float)} never returns a value inside the pair, the
+ * <em>later</em> sample wins on the exact timestamp, and {@link #isSwitchSample(int)} marks the
+ * pair — {@link #isStepFrame(int)} reports it as a step so the shader snaps instead of
+ * interpolating a zero-scale bone through a half-size state.
+ *
+ * <p>Pair contract: duplicates are always <b>interior</b> (never the first two or the last two
+ * frames, because a clip must not start or end inside a state change), they never overlap, and
+ * every other time is strictly non-decreasing.
+ *
+ * <p>The per-frame mask of the JSON export ({@code stepFrames}) is <b>not</b> part of the
+ * {@code .vat} container, so {@link #isStepFrame(int)} also honours the pair rule: a file written
+ * before the format knew about masks keeps snapping without a version bump.
  */
 public final class VatAnimationData {
 
@@ -33,7 +51,8 @@ public final class VatAnimationData {
     private final int     frameCount;
     private final float   fps;
     private final boolean looping;
-    private final float[] frameTimes;   // seconds, ascending, length == frameCount
+    private final float[] frameTimes;   // seconds, non-decreasing, length == frameCount
+                                        // (equal neighbours: an attachment switch pair)
     private final float[] boneMatrices; // boneCount * frameCount * 16, see VatFormat
     private final int[]   frameColors;  // vertexCount * frameCount packed RGBA, or null
     private final int[]   frameColorIndices; // vertexCount * frameCount palette indexes, or null
@@ -221,7 +240,12 @@ public final class VatAnimationData {
         return boneMatrices;
     }
 
-    /** Keyframe times in seconds, or {@code null} for a uniform {@code 1/fps} grid. */
+    /**
+     * Keyframe times in seconds, or {@code null} for a uniform {@code 1/fps} grid.
+     *
+     * <p>Non-decreasing; equal neighbours mark an instant attachment switch
+     * ({@link #isSwitchSample(int)}).
+     */
     public float[] frameTimes() {
         return frameTimes;
     }
@@ -240,22 +264,61 @@ public final class VatAnimationData {
         return colorVertexCount;
     }
 
-    /** True when this animation carries per-frame attachment step flags. */
+    /**
+     * True when this animation must snap attachment geometry at least once — either because an
+     * explicit {@code stepFrames} mask flags a frame or because the timeline contains a
+     * zero-length switch pair (see the class comment).
+     */
     public boolean hasStepFrames() {
         for (boolean step : stepFrames) {
             if (step) return true;
         }
-        return false;
+        return hasSwitchSamples();
     }
 
-    /** Per-frame step flags (empty when the animation has none). Do not modify. */
+    /** Per-frame step flags (empty when the animation has a mask). Do not modify. */
     public boolean[] stepFrames() {
         return stepFrames;
     }
 
-    /** True when {@code frame} must snap attachment geometry instead of blending. */
+    /**
+     * True when {@code frame} must snap attachment geometry instead of blending into it.
+     *
+     * <p>Two sources are equivalent here: the JSON export's per-frame mask (kept by the bakers)
+     * and a zero-length pair in {@link #frameTimes()} — the only switch marker a loaded
+     * {@code .vat} file carries, because the container has no block for the mask.
+     *
+     * @param frame frame index; out-of-range values are simply "no step"
+     */
     public boolean isStepFrame(int frame) {
-        return frame >= 0 && frame < stepFrames.length && stepFrames[frame];
+        boolean masked = frame >= 0 && frame < stepFrames.length && stepFrames[frame];
+        return masked || isSwitchSample(frame);
+    }
+
+    /**
+     * True when {@code frame} is the <b>later half</b> of a zero-length pair, i.e. the first frame
+     * of a new attachment state: {@code frameTimes[frame] == frameTimes[frame - 1]}.
+     *
+     * <p>Because both frames share one timestamp, {@link #frameAt(float)} never produces a value
+     * between them — the GPU can only blend <em>into</em> this frame, which is exactly what the
+     * step rule suppresses. Frame {@code 1} cannot be a switch sample by contract (a clip never
+     * starts with a state change), so {@code frame 0} needs no special case: there is no
+     * predecessor to share its time with.
+     *
+     * @param frame frame index; out-of-range values are never switch samples
+     */
+    public boolean isSwitchSample(int frame) {
+        return frameTimes != null && frame > 0 && frame < frameCount
+            && frameTimes[frame] == frameTimes[frame - 1];
+    }
+
+    /** True when this clip contains at least one zero-length (attachment switch) pair. */
+    public boolean hasSwitchSamples() {
+        if (frameTimes == null) return false;
+        for (int frame = 1; frame < frameCount; frame++) {
+            if (frameTimes[frame] == frameTimes[frame - 1]) return true;
+        }
+        return false;
     }
 
     /**
@@ -322,6 +385,13 @@ public final class VatAnimationData {
      * neighbouring frames. Call this once per animation and frame, then add each instance's phase
      * offset in frames (see {@link #wrapFrame(float)}).
      *
+     * <p>On a zero-length switch pair ({@code frameTimes[i] == frameTimes[i + 1]}) two rules keep
+     * the result outside the pair: the search picks the <b>later</b> index on an exact hit
+     * ({@code <=}, not {@code <}) and a span shorter than {@code 1e-6 s} yields {@code t = 0}.
+     * So an attachment never renders in a state between "placed" and "collapsed". An instance
+     * phase offset can still land inside the pair; {@link #wrapFrame(float)} moves such an index
+     * onto the pair's earlier frame, so the old state is held for an instant of zero length.
+     *
      * @param seconds playback time in seconds
      */
     public float frameAt(float seconds) {
@@ -347,13 +417,27 @@ public final class VatAnimationData {
     /**
      * Wraps a fractional frame index into the animation's range: modulo for looping clips,
      * clamping otherwise. Use it after adding an instance's phase offset.
+     *
+     * <p>An instance phase can move the index <em>into</em> a zero-length switch pair, where the
+     * two neighbouring frames hold the same instant but different attachment states. Such an index
+     * is moved onto the pair's earlier frame, i.e. the old state is held for an instant of zero
+     * length. Without this the GPU would blend "placed" and "collapsed" and draw the attachment at
+     * half size — also on the {@code .vat} path, which carries no step mask that could snap it.
      */
     public float wrapFrame(float frame) {
         if (looping) {
             float f = frame % frameCount;
-            return f < 0f ? f + frameCount : f;
+            return snapOutOfSwitchPair(f < 0f ? f + frameCount : f);
         }
-        return MathUtils.clamp(frame, 0f, frameCount - 1f);
+        return snapOutOfSwitchPair(MathUtils.clamp(frame, 0f, frameCount - 1f));
+    }
+
+    /** Moves an index that fell strictly inside a zero-length pair onto its earlier frame. */
+    private float snapOutOfSwitchPair(float frame) {
+        if (frameTimes == null) return frame;
+        int lo = (int) frame;                       // frame >= 0, so this is floor()
+        if (lo + 1 >= frameCount) return frame;
+        return frameTimes[lo] == frameTimes[lo + 1] ? lo : frame;
     }
 
     // -----------------------------------------------------------------------

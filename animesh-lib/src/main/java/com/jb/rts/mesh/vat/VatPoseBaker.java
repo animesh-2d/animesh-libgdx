@@ -44,10 +44,13 @@ import java.util.List;
  *       CPU blend renderer's colour blending exactly.</li>
  *   <li><b>{@code z} is draw order.</b> The 2D shader passes {@code a_position.z} through
  *       unchanged, so a per-frame {@code z} offset is stored in the matrix but has no effect.</li>
- *   <li>The animation's {@code fps} is metadata only: it feeds
- *       {@link VatAnimationData#frameAt(float)} / {@link VatAnimationData#duration()}. Renderers
- *       that drive their own timing (like {@code MeshPlayer}) write the fractional frame index
- *       directly.</li>
+ *   <li><b>Timing is passed through, not invented.</b> The authored {@code frameTimes} (when the
+ *       caller has them) are copied verbatim, so the animation keeps the export's playback speed
+ *       and its zero-length attachment switch pairs
+ *       ({@link VatAnimationData#isSwitchSample(int)}). {@code fps} is metadata only: it is the
+ *       grid the animation falls back to when no times exist and otherwise just mirrors the
+ *       clip's nominal rate. Renderers that drive their own timing (like {@code MeshPlayer}) write
+ *       the fractional frame index directly.</li>
  * </ul>
  */
 public final class VatPoseBaker {
@@ -106,16 +109,37 @@ public final class VatPoseBaker {
     }
 
     /**
-     * Full form: also carries per-vertex texture coordinates into the static mesh data
-     * ({@code 2} floats per expanded vertex, see {@link VatMeshData#uvs()}). {@code uvs} may be
-     * {@code null} or empty for meshes drawn with their palette colours.
+     * Same as {@link #bake(String, List, ColorPalette, float, boolean[], boolean[])}, plus
+     * per-vertex texture coordinates for the static mesh data.
      */
     public static Result bake(String animationName, List<BlendableMesh> poses,
                               ColorPalette palette, float fps, boolean[] stepVertices,
                               boolean[] stepFrames, float[] uvs) {
+        return bake(animationName, poses, palette, fps, null, stepVertices, stepFrames, uvs);
+    }
+
+    /**
+     * Full form: carries per-vertex texture coordinates into the static mesh data
+     * ({@code 2} floats per expanded vertex, see {@link VatMeshData#uvs()}) <b>and</b> keeps the
+     * clip's authored keyframe times.
+     *
+     * <p>{@code uvs} may be {@code null} or empty for meshes drawn with their palette colours.
+     * {@code frameTimes} may be {@code null} (then the animation is a uniform {@code 1/fps} grid),
+     * but when it is given it must hold exactly one entry per pose. The array is stored verbatim,
+     * so the editor's zero-length <b>switch pairs</b> survive the bake and
+     * {@link VatAnimationData#isStepFrame(int)} keeps snapping there — a pose export has no
+     * {@code stepFrames} mask to rely on.
+     */
+    public static Result bake(String animationName, List<BlendableMesh> poses,
+                              ColorPalette palette, float fps, float[] frameTimes,
+                              boolean[] stepVertices, boolean[] stepFrames, float[] uvs) {
         if (poses == null || poses.isEmpty()) {
             throw new IllegalArgumentException(
                 "At least one pose is required to bake a VAT animation.");
+        }
+        if (frameTimes != null && frameTimes.length != poses.size()) {
+            throw new IllegalArgumentException("frameTimes must hold one entry per pose ("
+                + poses.size() + "), was " + frameTimes.length + ".");
         }
 
         BlendableMesh bind = poses.get(0);
@@ -174,7 +198,7 @@ public final class VatPoseBaker {
         VatMeshData meshData = new VatMeshData(positions, colors, boneIds, weights, null, boneNames,
             stepVertices, uvs != null && uvs.length > 0 ? uvs : null, bind.colorIndices);
         VatAnimationData animationData = new VatAnimationData(
-            animationName, vertexCount, frameCount, fps, false, null, matrices,
+            animationName, vertexCount, frameCount, fps, false, frameTimes, matrices,
             vertexCount, frameColors, stepFrames, frameColorIndices);
         return new Result(meshData, animationData);
     }
