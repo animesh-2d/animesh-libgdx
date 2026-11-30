@@ -7,9 +7,11 @@ plugins {
 // :player — the standalone mesh player (the library's test bed)
 // ============================================================
 //
-// Loads the bundled example export (assets/meshes/fire-export.json), plays all of its animations
-// in an instance grid and lets the user open any other export with the **Load…** button (or by
-// dropping a file onto the window). Everything in ./assets is bundled into the jar, so the player
+// Loads the long-neck dinosaur export (meshes/dino_longneck-export.json) on startup and plays all of
+// its animations in an instance grid (one copy until the panel's Count is raised); any other export
+// can be opened with the **Load…** button (or by dropping a file onto the window). The panel also
+// owns the window's **background**: a clear colour plus an optional picture (Load image…, or drop a
+// .png/.jpg/.bmp onto the window). Everything in ./assets is bundled into the jar, so the player
 // also works when it is started from a jar or an installed app-image.
 //
 // This module carries a *copy* of the shared Scene2D chrome (com.jb.rts.player.ui: UiSkin,
@@ -84,10 +86,14 @@ test {
     useJUnitPlatform()
     // The player tests read ../test-assets/meshes and need no window.
     testLogging { events 'failed' }
-    // Live-OpenGL tests (VatPaletteGlTest) open a hidden window; they are opt-in so that a
-    // headless CI never needs a display: ./gradlew :player:test -Panimesh.gl=true
+    // Live-OpenGL tests (VatPaletteGlTest, ScreenBackgroundGlTest, …) open a hidden window; they are
+    // opt-in so that a headless CI never needs a display: ./gradlew :player:test -Panimesh.gl=true
     def glTests = project.findProperty('animesh.gl')
     if (glTests != null) systemProperty 'animesh.gl', glTests.toString()
+    // The flag changes which tests are enabled, so it has to be a task input — otherwise a plain
+    // test run could serve its (GL-less) cached result for a -Panimesh.gl=true run and the GL
+    // tests would silently never execute.
+    inputs.property('animesh.gl', glTests != null ? glTests.toString() : 'false')
 }
 
 // `run` (from the application plugin) starts the player. Run it from this module so that

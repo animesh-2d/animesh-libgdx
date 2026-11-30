@@ -25,6 +25,7 @@ import com.jb.rts.mesh.vat.VatInstancedMesh;
 import com.jb.rts.mesh.vat.VatMeshData;
 import com.jb.rts.mesh.vat.VatPoseBaker;
 import com.jb.rts.player.AnimationBlend;
+import com.jb.rts.player.AssetChooser;
 import com.jb.rts.player.ExportSelection;
 import com.jb.rts.player.FsmController;
 import com.jb.rts.player.MeshClipLoader;
@@ -32,6 +33,7 @@ import com.jb.rts.player.MeshFileResolver;
 import com.jb.rts.player.InstanceField;
 import com.jb.rts.player.PlayerAnimationFsm;
 import com.jb.rts.player.PlayerClip;
+import com.jb.rts.player.ScreenBackground;
 import com.jb.rts.player.ViewPan;
 import com.jb.rts.player.ui.FsmControlsSection;
 import com.jb.rts.player.ui.HudOverlay;
@@ -45,9 +47,11 @@ import java.util.List;
 
 
 /**
- * Mesh player: plays an <em>animesh mesh export</em> — one of the examples bundled into the jar on
- * startup, or any file the user opens. The current animation is drawn as a crowd of GPU instances
- * and driven by a <b>gdx-ai state machine</b> (see {@link com.jb.rts.player.PlayerAnimationFsm} and
+ * Mesh player: plays an <em>animesh mesh export</em> — the <b>long-neck dinosaur</b>
+ * ({@link #DEFAULT_EXAMPLE}) on startup, or any other example bundled into the jar and any file the
+ * user opens. The current animation is drawn as one GPU instance (a whole crowd if the panel's count
+ * is raised) and driven by a <b>gdx-ai state machine</b> (see
+ * {@link com.jb.rts.player.PlayerAnimationFsm} and
  * {@code animesh-lib/docs/FSM_VISUALIZER.md}): the state graph in the lower-left corner shows every
  * clip of the file, a click on a node crossfades to it, and the panel's FSM block holds the
  * trigger buttons and the transport. The <b>export selector</b> in the navigation bar switches
@@ -56,13 +60,18 @@ import java.util.List;
  *
  * <p><b>Parameter panel</b> (top-left, collapsible, see {@link MeshPlayerControls}):</p>
  * <ul>
- *   <li><b>Count (Enter)</b> — how many copies are drawn. Type a number and confirm with
- *       <b>Enter</b>; every batch is pre-allocated for {@link #MAX_INSTANCE_COUNT} instances, so
- *       the change is instant. <b>I</b> focuses the field.</li>
+ *   <li><b>Count (Enter)</b> — how many copies are drawn (<b>1</b> on startup). Type a number and
+ *       confirm with <b>Enter</b>; every batch is pre-allocated for
+ *       {@link #MAX_INSTANCE_COUNT} instances, so the change is instant. <b>I</b> focuses the
+ *       field.</li>
  *   <li><b>Size deviation (%)</b> — each copy gets a random size within
  *       {@code 1 ± deviation} of the authored size.</li>
  *   <li><b>Placement</b> — a <b>grid</b> or a <b>random</b> scatter. Both are sorted by
  *       descending y, so lower copies are drawn in front ({@link InstanceField}).</li>
+ *   <li><b>Background</b> — the window's clear <b>colour</b> (the shared colour picker edits
+ *       {@link #background()} live), <b>Load image…</b> / <b>Clear image</b> for a picture behind
+ *       the meshes (a picture dropped onto the window works too) and <b>Image fit</b> —
+ *       {@code Cover}, {@code Fit} or {@code Stretch} ({@link ScreenBackground}).</li>
  *   <li><b>FSM</b> — the state machine drives the animation: one trigger button per loaded clip
  *       ({@code 1}…{@code 9} on the keyboard press the first nine), the <b>Crossfade (s)</b> spinner
  *       (0 – 60 s in 100 ms steps), <b>Pause</b> / <b>+1 Frame</b> / <b>Reset</b>, the time scale
@@ -123,8 +132,9 @@ import java.util.List;
  * and <b>+y points up</b>. The JavaFX mesheditor's y axis grows down, but its exporter already
  * negates y (cartesian y-up, {@code "yUp": true}) — such exports are used unchanged. Only
  * legacy y-down exports ({@code "yUp": false}) are mirrored on y once, see
- * {@link #convertExportToWorldYUp(MeshExport)}. No camera rotation or mirrored placement is
- * involved. Physical sizes use {@link MetricUnit} and the export's {@code measurement} field.
+ * {@link MeshClipLoader#convertExportToWorldYUp(MeshExport)}. No camera rotation or mirrored
+ * placement is involved. Physical sizes use {@link MetricUnit} and the export's
+ * {@code measurement} field.
  */
 public class MeshPlayer extends PlayerScreen {
 
@@ -133,9 +143,10 @@ public class MeshPlayer extends PlayerScreen {
 
     /**
      * The example exports <b>bundled into the player jar</b> (resources {@code meshes/…}, see
-     * {@code player/build.gradle}), in the order the export selector offers them; the first one is
-     * played on startup. An installed app-image has no {@code meshes} directory next to its
-     * executable, so these are the meshes a user who downloads the player can actually watch.
+     * {@code player/build.gradle}), in the order the export selector offers them. The first one is
+     * {@link #DEFAULT_EXAMPLE} — the long-neck dinosaur the player opens with. An installed app-image
+     * has no {@code meshes} directory next to its executable, so these are the meshes a user who
+     * downloads the player can actually watch.
      *
      * <p>The files are the real editor exports from the repository's {@code test-assets/meshes}
      * folder — Gradle copies them from there into the jar, so they are not duplicated in
@@ -147,11 +158,19 @@ public class MeshPlayer extends PlayerScreen {
      * see {@link MeshFileResolver#handleFor(String)}.
      */
     static final String[] BUNDLED_EXAMPLES = {
-        "meshes/fire-export.json",
         "meshes/dino_longneck-export.json",
+        "meshes/fire-export.json",
         "meshes/tree_redwood-export.json",
         "meshes/test animation-export.json",
     };
+
+    /**
+     * The export played on startup — the skinned long-neck dinosaur. It is looked up by file name
+     * ({@link ExportSelection#indexOf(String)}), so the checkout's own copy in
+     * {@code player/assets/meshes} wins over the jar's, and a machine that has no dino export simply
+     * starts with the first known one instead.
+     */
+    static final String DEFAULT_EXAMPLE = "meshes/dino_longneck-export.json";
 
     /**
      * Fallback cycle length in seconds for animations that carry <b>no timing of their own</b>
@@ -162,9 +181,11 @@ public class MeshPlayer extends PlayerScreen {
     private static final float ANIM_SECONDS = 4f;
 
     /**
-     * Default number of GPU-instanced copies per animation row.
+     * Default number of GPU-instanced copies per animation row. <b>One</b> — a single, clearly
+     * visible copy of the loaded mesh; raise it in the panel's <b>Count (Enter)</b> field to fill
+     * the window with a crowd.
      */
-    private static final int DEFAULT_INSTANCE_COUNT = 100;
+    static final int DEFAULT_INSTANCE_COUNT = 1;
 
     /**
      * Hard capacity of every VAT instance batch — the count typed into the panel (and confirmed
@@ -262,6 +283,13 @@ public class MeshPlayer extends PlayerScreen {
 
     /** The parameter panel (top-left); {@code null} until the skin/stage exist. */
     private MeshPlayerControls controls;
+
+    /**
+     * The window's background: the live clear colour the panel's colour picker edits, plus the
+     * optional image drawn behind the meshes. Created up front (it owns no GL resource until an
+     * image is loaded) so a panel or a test can reach it before {@link #onCreate()}.
+     */
+    private final ScreenBackground background = new ScreenBackground();
 
     /** Where and how large the instanced copies are drawn (grid/random, y-sorted, scaled). */
     private InstanceField instances = InstanceField.empty();
@@ -399,11 +427,12 @@ public class MeshPlayer extends PlayerScreen {
                 .attachTo(stage);
 
         // Parameter panel (top-left): instance count (Enter), size deviation, grid/random
-        // placement, animation blending and the export's colour table. The panel sits below the
-        // HUD title line so the file name stays readable.
+        // placement, the background (clear colour + image), the FSM block and the export's colour
+        // table. The panel sits below the HUD title line so the file name stays readable.
         placement = standaloneFilePath != null
                 ? InstanceField.Layout.RANDOM : InstanceField.Layout.GRID;
-        controls = new MeshPlayerControls(skin, instanceCount, placement, new ControlsListener());
+        controls = new MeshPlayerControls(skin, instanceCount, placement, background,
+                new ControlsListener());
         controls.getRoot().padTop(UiLayout.PADDING + UiLayout.HUD_TITLE_BAND);
         stage.addActor(controls.getRoot());
 
@@ -493,7 +522,10 @@ public class MeshPlayer extends PlayerScreen {
         exports.addBundledExamples();
 
         if (exports.size() > 0) {
-            loadFile(0);
+            // Start on the default example (the long-neck dinosaur) wherever it can be found — the
+            // scan found a file with that name, or the jar's bundled copy is listed.
+            int defaultIndex = exports.indexOf(DEFAULT_EXAMPLE);
+            loadFile(defaultIndex >= 0 ? defaultIndex : 0);
         }
 
         // Ensure the camera is always initialised – even in directory-scanning mode,
@@ -521,7 +553,14 @@ public class MeshPlayer extends PlayerScreen {
      */
     public void openExport(String path) {
         if (path == null || path.isBlank()) return;
-        
+
+        if (ScreenBackground.isImagePath(path)) {
+            // Dropping a picture onto the window paints it behind the meshes (same as the panel's
+            // Load image… button) instead of trying to parse it as a mesh export.
+            setBackgroundImage(path);
+            return;
+        }
+
         int index = exports.indexOf(path);
         if (index < 0) {
             exports.add(path);
@@ -551,6 +590,56 @@ public class MeshPlayer extends PlayerScreen {
     /** Opens the system file chooser; the picked file is played on the render thread. */
     private void chooseExportFile() {
         ExportSelection.chooseFile(this::openExport);
+    }
+
+    // -----------------------------------------------------------------------
+    // Background (colour + image)
+    // -----------------------------------------------------------------------
+
+    /** The window's background — its live colour and the optional image ({@link ScreenBackground}). */
+    public ScreenBackground background() {
+        return background;
+    }
+
+    /**
+     * Replaces the background image and mirrors the result into the panel. The dialog-free entry
+     * point for a launcher, a drag &amp; dropped picture ({@link #openExport(String)}) and the
+     * panel's <b>Load image…</b> button.
+     *
+     * @param path absolute path of the image (relative paths and class path entries work too, see
+     *             {@link MeshFileResolver#handleFor(String)})
+     */
+    public void setBackgroundImage(String path) {
+        String error = background.loadImage(path);
+        if (controls != null) {
+            controls.setBackgroundImage(background.imageLabel());
+            if (error != null) controls.setStatus(error);
+        }
+        if (error == null) {
+            Gdx.app.log("MeshPlayer", "Background image: " + path);
+        }
+    }
+
+    /** Removes the background image again; the clear colour stays. */
+    public void clearBackgroundImage() {
+        background.clearImage();
+        if (controls != null) {
+            controls.setBackgroundImage(null);
+            controls.setStatus("");
+        }
+    }
+
+    /**
+     * Opens the system file chooser for a background picture (the dialog runs off the render thread,
+     * see {@link AssetChooser}). It starts in the folder of the picture that is on screen, so picking
+     * the next backdrop of a series does not navigate again.
+     */
+    private void chooseBackgroundImage() {
+        String current = background.imagePath();
+        java.io.File startDir = current != null
+            ? new java.io.File(current).getAbsoluteFile().getParentFile() : null;
+        AssetChooser.choose("Open background image", "Image (*.png, *.jpg, *.jpeg, *.bmp)",
+            ScreenBackground.extensions(), startDir, this::setBackgroundImage);
     }
 
 
@@ -601,8 +690,17 @@ public class MeshPlayer extends PlayerScreen {
         viewW = Gdx.graphics.getWidth();
         viewH = Gdx.graphics.getHeight();
 
-        Gdx.gl.glClearColor(0.10f, 0.11f, 0.12f, 1f);
-        Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+        // The background owns the clear colour (the panel's picker edits it live) and, when an
+        // image is loaded, paints it over the whole window before anything else — in screen space,
+        // with the pixel projection PlayerScreen configured on the batch. Drawing it here (not next
+        // to the meshes) keeps the picture visible while an export fails to load, with the error
+        // message drawn on top of it. A broken texture only ever means the clear colour shows.
+        background.clear(Gdx.gl);
+        try {
+            background.draw(batch, viewW, viewH);
+        } catch (Exception e) {
+            Gdx.app.error("MeshPlayer", "Background image draw failed: " + e.getMessage(), e);
+        }
 
         if (!loaded) {
             if (standaloneFilePath != null) {
@@ -703,8 +801,8 @@ public class MeshPlayer extends PlayerScreen {
         camera.position.set(targetX, targetY, 0f);
         // World space is the standard math coordinate system: +x right, +y up. y-up exports are
         // used as-is; only y-down ones are mirrored when they are loaded (see
-        // convertExportToWorldYUp), so no camera rotation or mirrored instance positions are
-        // needed.
+        // MeshClipLoader.convertExportToWorldYUp), so no camera rotation or mirrored instance
+        // positions are needed.
         camera.update();
     }
 
@@ -1476,6 +1574,7 @@ public class MeshPlayer extends PlayerScreen {
     @Override
     protected void onDispose() {
         blend.dispose();
+        background.dispose();
         for (PlayerClip a : anims) if (a.group != null) a.group.dispose();
         if (clipLoader != null) {
             clipLoader.dispose();
@@ -1534,6 +1633,21 @@ public class MeshPlayer extends PlayerScreen {
             if (!loaded) return;
             rebuildInstanceField();
             updateCamera();
+        }
+
+        @Override
+        public void backgroundImageRequested() {
+            chooseBackgroundImage();
+        }
+
+        @Override
+        public void backgroundImageCleared() {
+            clearBackgroundImage();
+        }
+
+        @Override
+        public void backgroundFitChanged(ScreenBackground.Fit fit) {
+            background.setFit(fit);
         }
 
         @Override

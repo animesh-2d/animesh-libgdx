@@ -13,14 +13,16 @@ import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Array;
 import com.jb.rts.player.InstanceField;
+import com.jb.rts.player.ScreenBackground;
 
 import java.util.List;
 import java.util.function.IntConsumer;
 
 /**
  * The mesh player's <b>parameter panel</b>: instance count, size randomisation, placement, the
- * <b>FSM block</b> and the export's <b>colour table</b> — built on the family's
- * {@link ControlPanel} so it looks and behaves exactly like every other player screen's controls.
+ * <b>background</b>, the <b>FSM block</b> and the export's <b>colour table</b> — built on the
+ * family's {@link ControlPanel} so it looks and behaves exactly like every other player screen's
+ * controls.
  *
  * <p>Rows (three-column {@code label | widget | value}, sized from {@link UiLayout}):</p>
  * <ul>
@@ -31,6 +33,11 @@ import java.util.function.IntConsumer;
  *       means each copy is {@code 1 ± 0.3} times the mesh size.</li>
  *   <li><b>Placement</b> — {@code Grid} or {@code Random}; instances are always drawn in
  *       descending y (lower copies in front).</li>
+ *   <li><b>Background</b> — the window's clear colour (the shared colour picker edits the live
+ *       {@link ScreenBackground#color()} in place), <b>Load image…</b> / <b>Clear image</b> for a
+ *       picture behind the meshes and the <b>Image fit</b> selector
+ *       ({@code Cover} / {@code Fit} / {@code Stretch}). A note line below names the loaded
+ *       image.</li>
  *   <li><b>FSM</b> — the {@link FsmControlsSection} block: one trigger button per clip, the
  *       crossfade spinner, the playback transport and the live readout.</li>
  *   <li><b>Colours</b> — one row per colour of the loaded export's palette (the JSON's
@@ -40,8 +47,9 @@ import java.util.function.IntConsumer;
  * </ul>
  *
  * <p>The panel holds callbacks only, never the screen, so it can be re-wired freely.
- * {@link #setInstanceCount(int)} and {@link #setPalette(List, List, String)} mirror the screen's
- * state without firing the listener (programmatic refills are guarded).</p>
+ * {@link #setInstanceCount(int)}, {@link #setPalette(List, List, String)} and
+ * {@link #setBackgroundImage(String)} mirror the screen's state without firing the listener
+ * (programmatic refills are guarded).</p>
  */
 public final class MeshPlayerControls extends ControlPanel {
 
@@ -62,6 +70,15 @@ public final class MeshPlayerControls extends ControlPanel {
         /** The placement selector changed. */
         void placementChanged(InstanceField.Layout layout);
 
+        /** The user asked for a background image — the screen opens the file chooser. */
+        void backgroundImageRequested();
+
+        /** The user removed the background image again. */
+        void backgroundImageCleared();
+
+        /** The image-fit selector of the background block changed. */
+        void backgroundFitChanged(ScreenBackground.Fit fit);
+
         /**
          * One palette colour of the loaded export was edited — called on <b>every</b> picker
          * change, so the screen can recolour while the user is still dragging.
@@ -72,17 +89,22 @@ public final class MeshPlayerControls extends ControlPanel {
         void paletteColorChanged(int index, Color color);
     }
 
-    /** Colour of the colour table's note line (muted, like the panel's hint rows). */
-    private static final Color PALETTE_NOTE_COLOR = new Color(0.55f, 0.59f, 0.67f, 1f);
+    /** Colour of the colour table's and the background block's note lines (muted, like hints). */
+    private static final Color NOTE_COLOR = new Color(0.55f, 0.59f, 0.67f, 1f);
 
     /** Placement modes in selector order; index 0 = {@link InstanceField.Layout#GRID}. */
     private static final InstanceField.Layout[] PLACEMENTS = InstanceField.Layout.values();
+
+    /** Background image-fit modes in selector order; index 0 = {@link ScreenBackground.Fit#COVER}. */
+    private static final ScreenBackground.Fit[] FITS = ScreenBackground.Fit.values();
 
     private final Listener listener;
     private final TextField countField;
     private final Label countValue;
     /** Holds one {@code label | swatch | hex} row per palette colour; rebuilt per loaded export. */
     private final Table paletteTable;
+    /** Names the loaded background image (or says that the colour alone is the background). */
+    private final Label backgroundNote;
 
     /** The FSM block (state trigger buttons, crossfade spinner, transport); built once. */
     private final FsmControlsSection fsmSection;
@@ -135,12 +157,14 @@ public final class MeshPlayerControls extends ControlPanel {
      * @param skin          the shared toolkit skin
      * @param instanceCount initial instance count shown in the field
      * @param layout        initial placement mode
+     * @param background    the screen's background (its live colour is edited in place here)
      * @param listener      callbacks into the screen
      */
     public MeshPlayerControls(Skin skin, int instanceCount, InstanceField.Layout layout,
-                              Listener listener) {
+                              ScreenBackground background, Listener listener) {
         super(skin, "Mesh player");
         if (listener == null) throw new IllegalArgumentException("listener cannot be null.");
+        if (background == null) throw new IllegalArgumentException("background cannot be null.");
         this.listener = listener;
 
         header("Instances");
@@ -155,6 +179,20 @@ public final class MeshPlayerControls extends ControlPanel {
             listener::sizeDeviationChanged);
         selectRow("  Placement", labels(PLACEMENTS), indexOf(layout),
             index -> listener.placementChanged(PLACEMENTS[index]));
+
+        header("Background");
+        // The colour row edits the background's live Color in place, so the next frame is already
+        // cleared with the picked colour — no callback is needed for it.
+        colorRow("  Colour", background.color());
+        selectRow("  Image fit", labels(FITS), indexOf(background.fit()),
+            index -> listener.backgroundFitChanged(FITS[index]));
+        button("Load image…", listener::backgroundImageRequested);
+        button("Clear image", listener::backgroundImageCleared);
+        backgroundNote = label("");
+        backgroundNote.setColor(NOTE_COLOR);
+        // Mirror the background's current state, so a panel created after an image was already
+        // loaded (or with none) says so immediately.
+        setBackgroundImage(background.imageLabel());
 
         header("FSM");
         fsmSection = new FsmControlsSection(skin, fsmForwarder);
@@ -190,6 +228,19 @@ public final class MeshPlayerControls extends ControlPanel {
     }
 
     /**
+     * Updates the note line under the background block: the file name of the loaded image, or the
+     * hint that the colour alone fills the window. Called by the screen after a load (or a clear).
+     *
+     * @param fileName short name of the loaded image, or {@code null}/blank when there is none
+     */
+    public void setBackgroundImage(String fileName) {
+        boolean hasImage = fileName != null && !fileName.isBlank();
+        backgroundNote.setText(hasImage
+            ? "  Image: " + fileName
+            : "  No image — the colour above fills the window.");
+    }
+
+    /**
      * Rebuilds the <b>colour table</b>: one editable row per colour of the loaded export's palette,
      * in the file's order, plus an optional note (why nothing is listed, or why edits do not show).
      *
@@ -205,7 +256,7 @@ public final class MeshPlayerControls extends ControlPanel {
         paletteTable.clearChildren();
         if (note != null && !note.isEmpty()) {
             Label hint = new Label("  " + note, skin);
-            hint.setColor(PALETTE_NOTE_COLOR);
+            hint.setColor(NOTE_COLOR);
             hint.setWrap(true);
             hint.setAlignment(Align.left);
             paletteTable.add(hint).colspan(COLUMNS).width(wrapWidth()).left().padTop(4f).row();
@@ -317,6 +368,20 @@ public final class MeshPlayerControls extends ControlPanel {
     private static int indexOf(InstanceField.Layout layout) {
         for (int i = 0; i < PLACEMENTS.length; i++) {
             if (PLACEMENTS[i] == layout) return i;
+        }
+        return 0;
+    }
+
+    /** Image-fit labels in {@link #FITS} order. */
+    private static Array<String> labels(ScreenBackground.Fit[] fits) {
+        Array<String> out = new Array<>(fits.length);
+        for (ScreenBackground.Fit fit : fits) out.add(fit.label());
+        return out;
+    }
+
+    private static int indexOf(ScreenBackground.Fit fit) {
+        for (int i = 0; i < FITS.length; i++) {
+            if (FITS[i] == fit) return i;
         }
         return 0;
     }

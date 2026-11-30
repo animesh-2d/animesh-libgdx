@@ -5,19 +5,21 @@ Download AnimeshPlayer-windows.zip from the Releases page, extract it, and run A
 ## Run
 
 ```bash
-./gradlew :player:run                  # plays the bundled example (assets/meshes/fire-export.json)
+./gradlew :player:run                  # plays the long-neck dinosaur (meshes/dino_longneck-export.json)
 ./gradlew :player:runVatDemo           # VAT benchmark: 100k instances, 1 draw call
 ./gradlew :player:fatJar               # build/libs/AnimeshPlayer-<version>.jar  (java -jar …)
 ./gradlew :player:jpackageImage        # build/jpackage/AnimeshPlayer/  (self-contained app)
 ```
 
 On startup the player looks for a `meshes` directory next to the working directory (the
-repository checkout, i.e. `player/assets/meshes`); its exports are scanned and the first one is
-played. The **export selector** on the left of the navigation bar then lists every export the
-player knows: the scanned files, the **examples bundled in the jar** (all a downloaded player has,
-see [Bundled assets](#bundled-assets)) and everything opened with **Load…** / drag & drop. If an
-export fails to load, the error is reported in the window and the navigation bar stays usable:
-**Load…** opens another file (drag & drop works too), so a broken export never leaves you stuck.
+repository checkout, i.e. `player/assets/meshes`); its exports are scanned and the **long-neck
+dinosaur** is played (one copy — raise **Count (Enter)** in the panel for a crowd). When no dino
+export is available the first known export is played instead. The **export selector** on the left
+of the navigation bar then lists every export the player knows: the scanned files, the **examples
+bundled in the jar** (all a downloaded player has, see [Bundled assets](#bundled-assets)) and
+everything opened with **Load…** / drag & drop. If an export fails to load, the error is reported
+in the window and the navigation bar stays usable: **Load…** opens another file (drag & drop works
+too), so a broken export never leaves you stuck.
 
 ## Controls
 
@@ -25,16 +27,19 @@ export fails to load, the error is reported in the window and the navigation bar
 |---------|--------|
 | **export selector** (drop-down, bottom-right) | switch to another known export — the bundled examples, the files scanned at startup and everything opened since |
 | **Load…** button | opens a file chooser and plays the selected `*.json` / `*.vat` export |
-| drag & drop | dropping an export onto the window plays it too |
+| drag & drop | dropping an export onto the window plays it too; dropping a `*.png` / `*.jpg` / `*.jpeg` / `*.bmp` picture makes it the background (see the **Background** rows below) |
 | **state graph** (lower-left) | one node per animation of the loaded file; click a node to crossfade to it. Green = legal for the active state's rule, red = illegal (the click still works — the rules only colour the graph), amber = fading out |
 | **1** … **9** | press the first nine state buttons of the panel's **FSM** block |
 | **Crossfade (s)** (panel) | spinner for the length of the next crossfade: **0 – 60 s in 100 ms steps** (default 0.2 s) |
 | **Pause** / **+1 Frame** / **Reset** (panel) | freeze the clip clocks / advance one frame while paused / back to the start state |
 | **Time scale (x)** (panel) | 0 – 2× playback speed |
 | **←** / **→** (also **P** / **N**, **Space**) | page through the animations as a hard cut (the graph follows) |
-| **Count (Enter)** (panel) | number of copies to draw — type a number and confirm with **Enter**; **I** focuses the field (max 10 000) |
+| **Count (Enter)** (panel) | number of copies to draw — type a number and confirm with **Enter**; **I** focuses the field (max 10 000). One copy is drawn on startup |
 | **Size deviation (%)** (panel) | randomises each copy's size by up to ± the given percentage of its authored size |
 | **Placement** (panel) | **Grid** or **Random**; instances are always sorted by descending y, so lower copies are drawn in front |
+| **Colour** (panel, *Background*) | the window's clear colour — the picker edits a live colour, so the background changes while it is dragged |
+| **Load image… / Clear image** (panel, *Background*) | puts a picture behind the meshes / removes it again (the clear colour shows again). Dropping a `*.png` / `*.jpg` / `*.jpeg` / `*.bmp` onto the window does the same |
+| **Image fit** (panel, *Background*) | **Cover** (fills the window, crops the overhang), **Fit** (shows the whole picture, the colour shows as bars) or **Stretch** (fills the window, may distort) |
 | **Colours** (panel) | one row per colour of the loaded file (the JSON's `colors`); editing a row recolours only the mesh parts that use it, live while the picker is dragged. A `.vat` file has no palette and says so; a **textured** export (like the bundled fire) keeps sampling its texture, so only the palette of an untextured export is visible |
 | mouse wheel | zooms the drawing area (top-right corner shows the factor); over the parameter panel or the navigation bar it belongs to the UI — it scrolls the panel's form instead |
 | left-drag | pans the drawing area — the grabbed copy stays under the cursor at every zoom level. Only the instance grid moves: the FSM graph, the HUD, the panel and the navigation bar keep their place. A drag that starts on a widget or on a graph node belongs to the UI, and dragging the panel scrolls its form instead |
@@ -67,20 +72,23 @@ real editor output the library's tests read — is bundled straight into the jar
 source set in [`build.gradle`](build.gradle), landing there as `meshes/<file>.json`:
 
 ```
+meshes/dino_longneck-export.json    skinned: walk + die — the export played on startup
 meshes/fire-export.json             rest + idle, textured (from ./assets)
-meshes/dino_longneck-export.json    skinned: walk + die
 meshes/tree_redwood-export.json     pose animation, no bones
 meshes/test animation-export.json   skinned, animated vertex colours
 ```
 
-`MeshPlayer.BUNDLED_EXAMPLES` names them (the first one is played on startup) and the export
-selector offers them; `BundledExamplesTest` fails when that list and the folder drift apart or when
-the Gradle wiring stops putting a file on the class path. Only the **fat jar / app-image** carries
-them — the plain `player` jar is published for the editor's OpenGL preview and stays small.
+`MeshPlayer.BUNDLED_EXAMPLES` names them, `MeshPlayer.DEFAULT_EXAMPLE` is its first entry (the dino,
+played on startup) and the export selector offers them; `BundledExamplesTest` fails when that
+list and the folder drift apart or when the Gradle wiring stops putting a file on the class path.
+Only the **fat jar / app-image** carries them — the plain `player` jar is published for the
+editor's OpenGL preview and stays small.
 
 `assets` and the `examples` source set together mean the app-image needs no files next to the
 executable. To play another export, either use **Load…** or drop the file onto the window; its
-texture must sit next to the JSON, exactly as the editor exports it.
+texture must sit next to the JSON, exactly as the editor exports it. A dropped **picture**
+(`*.png`, `*.jpg`, `*.jpeg`, `*.bmp`) becomes the background instead, see the panel's
+*Background* block.
 
 ## Packaging
 
@@ -111,6 +119,9 @@ src/main/java/com/jb/rts/MeshPlayer.java              the screen (ApplicationAda
 src/main/java/com/jb/rts/player/                        InstanceField (grid/random, y z-order, sizes),
                                                         ViewPan (camera pan offset + drag gesture),
                                                         AnimationBlend (crossfade preview),
+                                                        ScreenBackground (clear colour + background
+                                                        image with its fit mode), AssetChooser (Swing
+                                                        file dialog off the render thread),
                                                         PlayerAnimationFsm / FsmController (state machine
                                                         + graph), MeshFileResolver (path/classpath)
 src/main/java/com/jb/rts/player/ui/                     PlayerScreen, NavBar, HudOverlay, UiSkin, UiLayout,
@@ -143,8 +154,8 @@ the player's layout and blending logic do not depend on a window.
                                           # spinner arithmetic, colour-table titles,
                                           # drag-pan arithmetic (ViewPan)
 ./gradlew :player:test -Panimesh.gl=true  # + VatPaletteGlTest, WheelRoutingGlTest,
-                                          # MeshPlayerFsmGlTest and MeshPlayerPanGlTest
-                                          # (need a GPU, open a hidden window)
+                                          # MeshPlayerFsmGlTest, MeshPlayerPanGlTest and
+                                          # ScreenBackgroundGlTest (need a GPU, hidden window)
 ```
 
 The `*GlTest` classes need a real GL context. `VatPaletteGlTest` draws a mesh, edits a palette
@@ -159,7 +170,11 @@ but cannot be clicked. `MeshPlayerPanGlTest` drives a left drag through the real
 checks that the camera moves by the converted pixel delta while the graph nodes keep their screen
 positions — and that a drag starting on the panel never pans the grid behind it.
 `ViewPanTest` covers the same gesture GL-free: drag direction (the content follows the cursor), the
-per-axis world-per-pixel ratio and pointer ownership.
+per-axis world-per-pixel ratio and pointer ownership. `ScreenBackgroundGlTest` writes a picture,
+loads it as the background, draws it (clear + image) and reads texels back: the image must show at
+the window's centre, a **Fit** picture must leave the clear colour visible in the bars, and a failed
+second load must keep the picture the user already had. `ScreenBackgroundTest` covers the same
+placement maths and the live-colour contract without a window.
 All of them are **opt-in** so that a headless CI needs no display; GLFW also requires the OS main
 thread on macOS, so run them on Windows/Linux.
 

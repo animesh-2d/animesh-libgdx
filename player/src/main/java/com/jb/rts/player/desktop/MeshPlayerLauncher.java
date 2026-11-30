@@ -11,13 +11,14 @@ import com.jb.rts.MeshPlayer;
 /**
  * Desktop launcher of the {@link MeshPlayer} (the entry point of the player app-image).
  *
- * <p><b>No arguments</b> — plays the first of the examples bundled in the jar (see
- * {@code MeshPlayer.BUNDLED_EXAMPLES}); when a {@code meshes} directory exists next to the working
- * directory (the repository checkout) its exports are scanned and the first one is played instead.
- * The drop-down at the left of the navigation bar switches between all known exports — the bundled
- * examples, the scanned files and everything opened so far. The on-screen <b>Load…</b> button
- * opens any other export, dropping a {@code .json}/{@code .vat} file onto the window plays it too,
- * and ◀ Prev / Next ▶ (or the arrow keys) step through the animations. Run it with
+ * <p><b>No arguments</b> — plays the <b>long-neck dinosaur</b> ({@code MeshPlayer.DEFAULT_EXAMPLE}),
+ * one of the examples bundled in the jar; when a {@code meshes} directory exists next to the working
+ * directory (the repository checkout) its exports are scanned and the dino is preferred when it is
+ * among them. The drop-down at the left of the navigation bar switches between all known exports —
+ * the bundled examples, the scanned files and everything opened so far. The on-screen <b>Load…</b>
+ * button opens any other export, dropping a {@code .json}/{@code .vat} file onto the window plays it
+ * too (dropping a picture makes it the background, see the panel's <b>Background</b> block), and
+ * ◀ Prev / Next ▶ (or the arrow keys) step through the animations. Run it with
  * {@code ./gradlew :player:run}.
  *
  * <p><b>With arguments</b> (standalone / single-file mode) — displays one specific mesh export:
@@ -28,7 +29,7 @@ import com.jb.rts.MeshPlayer;
  *   <dt>file-path</dt>
  *   <dd>absolute path to the .json mesh export</dd>
  *   <dt>copies</dt>
- *   <dd>number of GPU-instanced copies (default 100)</dd>
+ *   <dd>number of GPU-instanced copies (default 1)</dd>
  *   <dt>screen-diagonal-mm</dt>
  *   <dd>screen diagonal in millimetres, used to size the viewport (default 500)</dd>
  * </dl>
@@ -63,8 +64,10 @@ public class MeshPlayerLauncher {
 
     /**
      * Window listener of the running player: pins the window to 16:9 as soon as the native window
-     * exists (see {@link HdWindow#lockAspect(Lwjgl3Window)}) and plays a {@code .json} /
-     * {@code .vat} file that was dropped onto the window.
+     * exists (see {@link HdWindow#lockAspect(Lwjgl3Window)}) and hands a dropped file to the player
+     * — a {@code .json} / {@code .vat} export is played, a {@code .png} / {@code .jpg} /
+     * {@code .jpeg} / {@code .bmp} picture becomes the background
+     * ({@code MeshPlayer.isImagePath}, routed inside {@link MeshPlayer#openExport(String)}).
      *
      * <p>GLFW delivers the dropped paths on the render thread, so the player can be called
      * directly.</p>
@@ -90,7 +93,7 @@ public class MeshPlayerLauncher {
     /** Standalone mode: loads one file, random positions, y-sorted z-order. */
     private static void standaloneMode(String[] args) {
         String filePath = args[0];
-        int copies = 100;
+        int copies = 1;
         float screenDiagonalMm = 500f;
         if (args.length >= 2) {
             try { copies = Integer.parseInt(args[1]); } catch (NumberFormatException ignored) {}

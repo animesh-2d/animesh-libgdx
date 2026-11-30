@@ -1,12 +1,8 @@
 package com.jb.rts.player;
 
-import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.utils.Array;
 
 import java.util.function.Consumer;
-
-import javax.swing.JFileChooser;
-import javax.swing.filechooser.FileNameExtensionFilter;
 
 /**
  * The mesh player's <b>export list</b>: the known files (bundled examples plus everything opened
@@ -136,35 +132,13 @@ public final class ExportSelection {
     }
 
     /**
-     * Opens the system file chooser and hands the picked path back on the render thread.
-     *
-     * <p>LWJGL3 has no native file dialog, so Swing's {@link JFileChooser} is used. It must <b>not</b>
-     * run on the render thread (that would freeze the window while the dialog is open), so it is
-     * opened on a daemon thread and the load is handed back with {@code Gdx.app.postRunnable}. The
-     * jpackage app-image bundles {@code java.desktop} for this, see {@code player/build.gradle}.</p>
+     * Opens the system file chooser for a mesh export and hands the picked path back on the render
+     * thread (the dialog itself runs off the render thread, see {@link AssetChooser}).
      *
      * @param onRenderThread receives the chosen absolute path on the render thread
      */
     public static void chooseFile(Consumer<String> onRenderThread) {
-        if (onRenderThread == null) return;
-        Thread chooser = new Thread(() -> {
-            try {
-                JFileChooser dialog = new JFileChooser();
-                dialog.setDialogTitle("Open mesh export");
-                dialog.setFileFilter(new FileNameExtensionFilter(
-                        "Mesh export (*.json, *.vat)", "json", "vat"));
-                java.io.File dir = MeshFileResolver.resolveMeshesDir();
-                if (dir != null) dialog.setCurrentDirectory(dir);
-                if (dialog.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return;
-                java.io.File chosen = dialog.getSelectedFile();
-                if (chosen == null) return;
-                String path = chosen.getAbsolutePath();
-                Gdx.app.postRunnable(() -> onRenderThread.accept(path));
-            } catch (RuntimeException e) {
-                Gdx.app.error("ExportSelection", "File chooser failed: " + e.getMessage(), e);
-            }
-        }, "animesh-export-chooser");
-        chooser.setDaemon(true);
-        chooser.start();
+        AssetChooser.choose("Open mesh export", "Mesh export (*.json, *.vat)",
+                new String[]{"json", "vat"}, MeshFileResolver.resolveMeshesDir(), onRenderThread);
     }
 }
