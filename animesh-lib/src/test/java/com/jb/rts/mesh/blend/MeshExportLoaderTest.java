@@ -6,6 +6,9 @@ import org.junit.jupiter.api.Test;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -378,5 +381,84 @@ class MeshExportLoaderTest {
         assertEquals(2, steps.length);
         assertFalse(steps[0]);
         assertTrue(steps[1]);
+    }
+
+    // -----------------------------------------------------------------------
+    // Pose naming (animation names may contain '_')
+    // -----------------------------------------------------------------------
+
+    /**
+     * One shared triangle and two animations whose names differ only in their first word
+     * ({@code walk_l} / {@code run_l}). Loading must keep them apart: the pose name is stored, not
+     * parsed back out of {@code "<export>_<animation>_<index>"}.
+     */
+    private static final String TWO_ANIMS_WITH_SEPARATOR = """
+            {
+              "name": "unit",
+              "colors": [ { "name": "a", "red": 255, "green": 0, "blue": 0, "alpha": 1 } ],
+              "vertices": [ { "x": 0, "y": 0 }, { "x": 1, "y": 0 }, { "x": 0, "y": 1 } ],
+              "objects": [ { "name": "o", "triangles": [
+                { "vertices": [0, 1, 2], "colors": [0, 0, 0] } ] } ],
+              "animations": [
+                { "name": "walk_l", "fps": 20, "frameTimes": [0, 0.05, 0.1], "frames": [
+                  { "offsets": [ {}, {}, {} ] },
+                  { "offsets": [ {}, {}, {} ] },
+                  { "offsets": [ {}, {}, {} ] } ] },
+                { "name": "run_l", "fps": 30, "frames": [
+                  { "offsets": [ {}, {}, {} ] },
+                  { "offsets": [ {}, {}, {} ] } ] }
+              ]
+            }
+            """;
+
+    @Test
+    void animationNameKeepsThePartBeforeItsLastSeparator() {
+        MeshExport e = MeshExportLoader.loadFromString(TWO_ANIMS_WITH_SEPARATOR);
+
+        // The whole animation name survives — not just the segment between the last two '_'.
+        assertEquals(MeshExportLoader.REST_POSE_NAME, e.meshes.get(0).poseName());
+        assertEquals("walk_l", e.meshes.get(1).poseName());
+        assertEquals("walk_l", e.meshes.get(3).poseName());
+        assertEquals("run_l", e.meshes.get(4).poseName());
+        assertEquals(0, e.meshes.get(1).poseIndex());
+        assertEquals(2, e.meshes.get(3).poseIndex());
+
+        // Every pose of the export stays in the same mesh family (prefix), otherwise
+        // MeshBlenderGroup(table, export.name, palette) would not find them.
+        for (BlendableMesh m : e.meshes) {
+            assertEquals("unit", m.prefix(), m.name + " must keep the export prefix");
+        }
+        // …while the identifier string keeps the documented shape (nothing else depends on it).
+        assertEquals("unit_rest_0", e.meshes.get(0).name);
+        assertEquals("unit_walk_l_2", e.meshes.get(3).name);
+    }
+
+    @Test
+    void animationsDifferingOnlyAfterTheLastSeparatorStayTwoPoseGroups() {
+        MeshExport e = MeshExportLoader.loadFromString(TWO_ANIMS_WITH_SEPARATOR);
+
+        // What MeshClipLoader (player FSM nodes) and MeshAnimationClip group by.
+        Map<String, Integer> posesPerAnimation = new LinkedHashMap<>();
+        for (BlendableMesh m : e.meshes) {
+            posesPerAnimation.merge(m.poseName(), 1, Integer::sum);
+        }
+        assertEquals(Map.of("rest", 1, "walk_l", 3, "run_l", 2), posesPerAnimation);
+
+        // Authored keyframe times stay aligned 1:1 with the poses of *their own* animation,
+        // so the clips keep the export's speed instead of one merged fallback grid.
+        assertEquals(3, e.animationFrameTimes.get("walk_l").length);
+        assertEquals(0.05f, e.animationFrameTimes.get("walk_l")[1], 1e-6f);
+        assertEquals(2, e.animationFrameTimes.get("run_l").length);
+        assertEquals(1f / 30f, e.animationFrameTimes.get("run_l")[1], 1e-6f);
+
+        // …and the clip tooling builds one clip per animation, as the export declares.
+        Map<String, MeshAnimationClip> clips =
+                MeshAnimationClip.loadAllFromExport(e, Set.of("walk_l"));
+        assertEquals(Set.of("walk_l", "run_l"), clips.keySet());
+        assertEquals(3, clips.get("walk_l").frames.size);
+        assertEquals(0.1f, clips.get("walk_l").totalDuration, 1e-6f);
+        assertTrue(clips.get("walk_l").looping);
+        assertEquals(2, clips.get("run_l").frames.size);
+        assertFalse(clips.get("run_l").looping);
     }
 }

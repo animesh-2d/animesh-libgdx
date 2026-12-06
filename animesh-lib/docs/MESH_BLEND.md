@@ -116,8 +116,17 @@ The format produced by `JsonMeshExporter` (see `beispiel.json` and
 
 Naming
 ------
-Each pose is named `<name>_<poseName>_<poseIndex>` (e.g. `tree_redwood_idle_0`). All poses of one
-export share the same `<name>` prefix, so `MeshBlenderGroup(table, <name>, palette)` groups them.
+Each pose is named `<name>_<poseName>_<poseIndex>` (e.g. `tree_redwood_idle_0`; the export's
+default pose is `<name>_rest_0`, see `MeshExportLoader.REST_POSE_NAME`). All poses of one export
+share the same `<name>` prefix, so `MeshBlenderGroup(table, <name>, palette)` groups them.
+
+That name string is an **identifier only**: `BlendableMesh.prefix()`, `poseName()` and
+`poseIndex()` are stored fields that `MeshExportLoader` fills in explicitly, never parsed back out
+of the string. An animation name may therefore contain `_` — the export's `walk_l` stays pose name
+`walk_l` (not `l`), and two animations that differ only after their last separator stay two pose
+groups. Consumers that group by `poseName()` (`MeshAnimationClip.loadAllFromExport`, the player's
+`MeshClipLoader`) get one clip per authored animation, and `MeshExport#animationFrameTimes` stays
+1:1 with that animation's poses.
 
 Notes for agents / gotchas
 --------------------------
@@ -146,3 +155,7 @@ Change log
   export's own keyframe times and `fps`; `MeshAnimationClip`, `MeshBlendAnimator` and
   `UnitEntityBehaviour` (gdx-ai `DefaultStateMachine`, bundled) play and crossfade them without
   allocating per frame. See `MESH_ANIMATION.md`.
+* 2026-12-06 — `MeshExportLoader` now passes `prefix` / `poseName` / `poseIndex` to
+  `BlendableMesh` explicitly instead of letting it re-parse the pose name. Animation names that
+  contain `_` (`walk_l`, `run_l`) used to collapse into one pose group named after their last
+  segment, which merged their poses into a single clip and discarded the authored keyframe times.

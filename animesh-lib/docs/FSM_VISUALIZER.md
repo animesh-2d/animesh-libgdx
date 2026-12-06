@@ -61,6 +61,12 @@ word only, so `Walk_01`, `WALK` and `die (hit)` all match):
 Anything else uses the clip's own `looping` flag; a single-frame clip is always a one-shot (a
 one-pose loop looks identical, so it would read as a frozen state).
 
+That flag is only meaningful for skinned exports: a bone-less JSON export baked through the pose
+fallback (`VatPoseBaker`) always writes `looping = false`, so for such files a name the rules do
+not know becomes a one-shot that stops at the end of its clip. Name locomotion clips so that their
+**first word** matches the looping set — `walk_l`, `WALK` and `run_02` all normalise to `walk` /
+`run` (see `AnimationRule.normalize`).
+
 A one-shot whose clip has **no authored duration** (`duration() == 0`, e.g. a legacy pose bake) has
 no end to detect, so it stays until you transition away or press **Reset**.
 

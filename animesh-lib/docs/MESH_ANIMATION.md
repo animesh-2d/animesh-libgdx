@@ -27,6 +27,11 @@ uses exactly these times, so a clip plays as fast as it does in the editor. Zero
 intervals are merged the same way the loader merges poses (the later pose wins), so clip keyframes
 always line up with pose names `"<exportName>_<animName>_<keptIndex>"`.
 
+The map keys are the export's animation names **verbatim**: an animation called `walk_l` is keyed
+`walk_l` (not `walk`, not `l`), and it keeps its own times even when the export also contains
+`run_l`. `MeshExportLoader` stores the pose name as a field instead of parsing it back out of the
+pose's name string, so `_` inside an animation name is harmless — see `MESH_BLEND.md` ("Naming").
+
 `MeshAnimationClip.totalDuration` is the **start time of the last keyframe**, matching
 `MeshSkinClip.duration()` and the VAT timeline.
 
@@ -35,7 +40,8 @@ Quick start
 ```java
 MeshExport export = MeshExportLoader.load(Gdx.files.internal("meshes/dino-export.json"));
 
-// Build every clip of the export at once (the Set lists the animations that loop)
+// Build every clip of the export at once (the Set lists the animations that loop).
+// The names must match the export verbatim — an animation called "walk_l" is not "walk".
 Map<String, MeshAnimationClip> clips =
         MeshAnimationClip.loadAllFromExport(export, Set.of("idle", "walk", "run"));
 

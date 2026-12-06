@@ -37,6 +37,13 @@ package com.jb.rts.mesh.blend;
  * Full name = {@code <prefix>_<poseName>_<poseIndex>}; the {@link #prefix()} (everything before
  * the first {@code _}) must be shared by every pose that may be blended together, because all
  * poses must share the same vertex count and index buffer (topology). Colour indices may differ.
+ *
+ * <p>{@link #prefix}, {@link #poseName} and {@link #poseIndex} are <b>stored fields</b>, not
+ * something the class re-derives: the string cannot represent a pose name that itself contains
+ * {@code '_'} ({@code "unit_walk_l_0"} reads back as pose name {@code "l"}). Callers that know
+ * the three parts — every loader does — must use
+ * {@link #BlendableMesh(String, float[], float[], int[], short[], String, String, int)}; the
+ * short constructor that parses the name exists for hand-built meshes and legacy call sites only.
  */
 public final class BlendableMesh {
 
@@ -99,7 +106,12 @@ public final class BlendableMesh {
     // -----------------------------------------------------------------------
 
     /**
-     * Constructs a pose of a blendable mesh.
+     * Constructs a pose of a blendable mesh, <b>parsing</b> {@code prefix}, {@code poseName} and
+     * {@code poseIndex} out of {@code name}.
+     *
+     * <p>That only works while neither the prefix nor the pose name contains {@code '_'}
+     * ({@code "unit_walk_l_0"} would read back as pose name {@code "l"}). Know the pieces? Use the
+     * full constructor and skip the string round-trip — loaders must do that.
      *
      * @param name             full mesh name ({@code prefix_poseName_poseIndex})
      * @param defaultPositions interleaved {@code [x,y,z]} of the base/rest pose

@@ -92,6 +92,15 @@ import java.util.List;
  * with {@link MeshExport#skinClips} — the per-frame colour overrides and
  * {@code com.jb.rts.mesh.vat.VatVertexOffsetBaker}'s hand-animated vertices rely on it.
  *
+ * <p><b>Pose naming.</b> Every pose is named {@code <export name>_<animation name>_<index>}
+ * (the default pose is {@code <export name>_rest_0}, see {@link #REST_POSE_NAME}), but the name
+ * string is an <em>identifier</em> only: {@link BlendableMesh#prefix()},
+ * {@link BlendableMesh#poseName()} and {@link BlendableMesh#poseIndex()} are stored as fields and
+ * handed to the pose explicitly. They are never re-parsed from the name, so an animation name that
+ * itself contains {@code '_'} (e.g. {@code "walk_l"}) survives loading unchanged — which is what
+ * keeps {@code walk_l} and {@code run_l} two separate animations for the clip tooling and the
+ * player's state machine.
+ *
  * <p><b>Damaged input:</b> triangles whose vertex indexes fall outside the {@code vertices}
  * array are skipped instead of aborting the load — they cannot be drawn anyway and the
  * mesheditor's own renderer ignores them as well. The count is exposed as
@@ -100,6 +109,12 @@ import java.util.List;
  * <p>Bones and animations' bone transforms are <b>ignored</b>.
  */
 public final class MeshExportLoader {
+
+    /**
+     * Pose name of the export's default pose (top-level {@code vertices}). The player and the
+     * clip tooling recognise it by this name, so it must stay {@code "rest"}.
+     */
+    public static final String REST_POSE_NAME = "rest";
 
     private MeshExportLoader() {}
 
@@ -165,9 +180,13 @@ public final class MeshExportLoader {
         List<BlendableMesh> meshes = new ArrayList<>();
 
         // Rest pose = the default pose with zero offsets.
-        meshes.add(new BlendableMesh(name + "_rest_0",
+        // The prefix/poseName/poseIndex are passed explicitly (never re-parsed from the name
+        // string): "<prefix>_<poseName>_<poseIndex>" is an identifier only, and an animation
+        // name that itself contains '_' (e.g. "walk_l") cannot be read back out of it — parsing
+        // would silently merge "walk_l" and "run_l" into one pose group called "l".
+        meshes.add(new BlendableMesh(name + "_" + REST_POSE_NAME + "_0",
             expandedDefaultPos, new float[expandedDefaultPos.length],
-            colorIndices, indices));
+            colorIndices, indices, name, REST_POSE_NAME, 0));
 
         // Animation frames (deltas over the default pose, or legacy absolute vertices).
         JsonValue anims = root.get("animations");
@@ -211,9 +230,12 @@ public final class MeshExportLoader {
                     // Per-frame colour-index overrides (version 3+). When absent,
                     // the frame uses the mesh default colours (shared across all poses).
                     int[] frameColors = collectFrameColors(frame, colorIndices, e);
+                    // Explicit pose fields (see the rest pose above): the animation name may
+                    // contain '_' and must survive as a whole, otherwise the poses of two
+                    // animations would end up in one group.
                     meshes.add(new BlendableMesh(name + "_" + animName + "_" + keptIndex,
                         expandedDefaultPos, expandedOffs,
-                        frameColors, indices));
+                        frameColors, indices, name, animName, keptIndex));
                     keptSteps.add(rawSteps != null && frameIndex < rawSteps.length
                         && rawSteps[frameIndex]);
                     keptTimes.add(times[frameIndex]);

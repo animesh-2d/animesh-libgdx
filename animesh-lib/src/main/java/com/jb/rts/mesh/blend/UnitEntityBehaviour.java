@@ -38,7 +38,7 @@ import java.util.Map;
  * <h3>Blocked interruptions</h3>
  * {@code DIE} is terminal. {@code ATTACK} is not interrupted by movement or a new attack
  * request — it plays out, and only then does the unit return to what it was doing
- * ({@link #previousState()}). Everything else follows {@link #update()}, so call
+ * ({@link #previousState()}). Everything else follows {@link #update(float)}, so call
  * {@link #update(float)} exactly once per frame, <b>before</b> drawing.
  *
  * <h3>Usage</h3>
