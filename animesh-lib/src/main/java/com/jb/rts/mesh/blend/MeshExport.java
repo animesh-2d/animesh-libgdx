@@ -83,6 +83,17 @@ public final class MeshExport {
      */
     public final java.util.Map<String, Float> animationFps;
 
+    /**
+     * Per animation name, whether the export declared the clip as looping
+     * ({@code "looping": true}). This is the clip's own property, honored verbatim by the runtime
+     * for <b>both</b> skinned and bone-less exports — the player's {@code AnimationRule} never
+     * infers looping from an animation's name. A missing flag means "does not loop". The bone-less
+     * playback path ({@link com.jb.rts.mesh.vat.VatPoseBaker}) reads this map, while a skinned clip
+     * carries the same value on {@link MeshSkinClip#looping}. Empty when the export has no
+     * animations.
+     */
+    public final java.util.Map<String, Boolean> animationLooping;
+
     /** Number of vertices in the source JSON (before per-triangle expansion). */
     public final int sharedVertexCount;
 
@@ -173,6 +184,7 @@ public final class MeshExport {
                java.util.Map<String, boolean[]> animationStepFrames,
                java.util.Map<String, float[]> animationFrameTimes,
                java.util.Map<String, Float> animationFps,
+               java.util.Map<String, Boolean> animationLooping,
                String textureFile, float[] uvs) {
         this.name = name;
         this.measurement = measurement;
@@ -191,6 +203,8 @@ public final class MeshExport {
             ? Collections.unmodifiableMap(animationFrameTimes) : Collections.emptyMap();
         this.animationFps = animationFps != null
             ? Collections.unmodifiableMap(animationFps) : Collections.emptyMap();
+        this.animationLooping = animationLooping != null
+            ? Collections.unmodifiableMap(animationLooping) : Collections.emptyMap();
         this.textureFile = textureFile;
         this.uvs = uvs != null ? uvs : new float[0];
     }

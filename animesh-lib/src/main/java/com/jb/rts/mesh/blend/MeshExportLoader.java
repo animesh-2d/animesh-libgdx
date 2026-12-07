@@ -195,6 +195,10 @@ public final class MeshExportLoader {
         // MeshExport so MeshAnimationClip can be built without re-reading the JSON.
         java.util.Map<String, float[]> animationFrameTimes = new java.util.LinkedHashMap<>();
         java.util.Map<String, Float> animationFps = new java.util.LinkedHashMap<>();
+        // Per-animation "looping" flag, honored verbatim by both playback paths (see
+        // MeshExport#animationLooping). Bone-less exports keep it here; skinned clips keep the same
+        // value on MeshSkinClip.looping. It is an author property, never inferred from the name.
+        java.util.Map<String, Boolean> animationLooping = new java.util.LinkedHashMap<>();
         if (anims != null) {
             int animIndex = 0;
             for (JsonValue anim = anims.child; anim != null; anim = anim.next, animIndex++) {
@@ -209,6 +213,8 @@ public final class MeshExportLoader {
                 // pair them by index (per-frame colours, hand-animated vertices — see
                 // VatVertexOffsetBaker) would apply every later frame's data to the wrong pose.
                 float fps = anim.getFloat("fps", SkinExportParser.DEFAULT_FPS);
+                // The export's own looping property (default: does not loop).
+                boolean looping = anim.getBoolean("looping", false);
                 float[] times = SkinExportParser.readTimes(anim.get("frameTimes"), frames.size, fps);
                 java.util.List<Float> keptTimes = new ArrayList<>(frames.size);
                 int frameIndex = 0;
@@ -246,6 +252,7 @@ public final class MeshExportLoader {
                     for (int i = 0; i < frameTimes.length; i++) frameTimes[i] = keptTimes.get(i);
                     animationFrameTimes.put(animName, frameTimes);
                     animationFps.put(animName, fps);
+                    animationLooping.put(animName, looping);
                 }
                 if (keptSteps.stream().anyMatch(Boolean::booleanValue)) {
                     boolean[] steps = new boolean[keptSteps.size()];
@@ -266,6 +273,7 @@ public final class MeshExportLoader {
             animationStepFrames,
             animationFrameTimes,
             animationFps,
+            animationLooping,
             textureFile,
             readUvs(root, sharedRefs, sharedCount, e));
     }

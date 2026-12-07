@@ -133,6 +133,23 @@ public final class VatPoseBaker {
     public static Result bake(String animationName, List<BlendableMesh> poses,
                               ColorPalette palette, float fps, float[] frameTimes,
                               boolean[] stepVertices, boolean[] stepFrames, float[] uvs) {
+        return bake(animationName, poses, palette, fps, false, frameTimes, stepVertices,
+            stepFrames, uvs);
+    }
+
+    /**
+     * Full form that also carries the clip's <b>looping</b> flag into
+     * {@link VatAnimationData}. A bone-less export stores the flag per animation in
+     * {@link com.jb.rts.mesh.blend.MeshExport#animationLooping}; the player passes it here so a
+     * pose-baked clip loops exactly when the file declares it — a skinned clip gets the same value
+     * through {@link VatSkinBaker}. It is never inferred from the animation's name.
+     *
+     * @param looping {@code true} when the animation should wrap last → first frame
+     */
+    public static Result bake(String animationName, List<BlendableMesh> poses,
+                              ColorPalette palette, float fps, boolean looping,
+                              float[] frameTimes, boolean[] stepVertices, boolean[] stepFrames,
+                              float[] uvs) {
         if (poses == null || poses.isEmpty()) {
             throw new IllegalArgumentException(
                 "At least one pose is required to bake a VAT animation.");
@@ -198,7 +215,7 @@ public final class VatPoseBaker {
         VatMeshData meshData = new VatMeshData(positions, colors, boneIds, weights, null, boneNames,
             stepVertices, uvs != null && uvs.length > 0 ? uvs : null, bind.colorIndices);
         VatAnimationData animationData = new VatAnimationData(
-            animationName, vertexCount, frameCount, fps, false, frameTimes, matrices,
+            animationName, vertexCount, frameCount, fps, looping, frameTimes, matrices,
             vertexCount, frameColors, stepFrames, frameColorIndices);
         return new Result(meshData, animationData);
     }

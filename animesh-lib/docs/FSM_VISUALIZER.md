@@ -47,25 +47,28 @@ and any crossfade is dropped. That keeps the graph honest in both directions:
 - the bright green node is always the clip that is on screen, and
 - clicking any *other* node afterwards is a real transition from that clip.
 
-## Rules — inferred, not configured
+## Rules — driven by the clip's own `looping` flag
 
-You load arbitrary exports, so the rules come from the clip **names** (normalised: lower case, first
-word only, so `Walk_01`, `WALK` and `die (hit)` all match):
+You load arbitrary exports, so nothing can be hard-wired. **Whether a clip loops is the clip's own
+`looping` flag, honoured verbatim for both skinned and bone-less exports** — it is never inferred
+from the animation's name. A clip called `runf_l` that declares `"looping": true` loops exactly like
+`walk`, and a `walk` that declares `"looping": false` plays once.
 
-| Rule | Names (`AnimationRule`) | Behaviour |
+The name is consulted only for clips that do **not** loop, to pick between the two one-shot
+behaviours (normalised: lower case, first word only, so `die`, `Dead` and `die (hit)` all match):
+
+| Rule | Chosen by | Behaviour |
 |---|---|---|
-| **Looping** | `idle`, `walk`, `run`, `sprint`, `defend`, `block`, `guard`, `rest`, `fly`, `swim`, `hover`, `loop`, `breathe`, `crawl` | Plays forever; every target is green. |
-| **One-Shot → Idle** | `attack`, `hit`, `hurt`, `damage`, `shoot`, `throw`, `punch`, `kick`, `jump`, `jumping`, `leap`, `dodge`, `roll`, `cast`, `spell`, `skill`, `emote`, `wave`, `taunt` | Plays once; **paints** `idle`/`walk`/`run`/`sprint` red while it runs, then returns to the state it interrupted (or `idle`). Another action may take over (green). |
-| **Terminal** | `die`, `death`, `dead`, `dying`, `corpse`, `collapse` | Plays once, holds the final frame, paints every exit red and never leaves by itself (use **Reset**). |
+| **Looping** | `VatAnimationData.looping()` (the export's `"looping"` flag) | Plays forever; every target is green. |
+| **One-Shot → Idle** | `"looping": false` and a non-terminal name | Plays once; **paints** `idle`/`walk`/`run`/`sprint` red while it runs, then returns to the state it interrupted (or `idle`). Another action may take over (green). |
+| **Terminal** | `"looping": false` and a terminal name (`die`, `death`, `dead`, `dying`, `corpse`, `collapse`) | Plays once, holds the final frame, paints every exit red and never leaves by itself (use **Reset**). |
 
-Anything else uses the clip's own `looping` flag; a single-frame clip is always a one-shot (a
-one-pose loop looks identical, so it would read as a frozen state).
+A single-frame clip is always a one-shot (a one-pose loop looks identical, so it would read as a
+frozen state).
 
-That flag is only meaningful for skinned exports: a bone-less JSON export baked through the pose
-fallback (`VatPoseBaker`) always writes `looping = false`, so for such files a name the rules do
-not know becomes a one-shot that stops at the end of its clip. Name locomotion clips so that their
-**first word** matches the looping set — `walk_l`, `WALK` and `run_02` all normalise to `walk` /
-`run` (see `AnimationRule.normalize`).
+Both playback paths carry the same flag: a skinned export keeps it on `MeshSkinClip.looping`
+(`VatSkinBaker`), and a bone-less export keeps it in `MeshExport.animationLooping`, which
+`MeshClipLoader` passes to `VatPoseBaker`. So the rule table is identical for either kind of file.
 
 A one-shot whose clip has **no authored duration** (`duration() == 0`, e.g. a legacy pose bake) has
 no end to detect, so it stays until you transition away or press **Reset**.
@@ -166,7 +169,7 @@ The feature is deliberately spread over small classes, so `MeshPlayer` stays rea
 
 | Class | Responsibility |
 |---|---|
-| `com.jb.rts.player.AnimationRule` | infers `Looping` / `One-Shot` / `Terminal` from a clip name |
+| `com.jb.rts.player.AnimationRule` | derives `Looping` / `One-Shot` / `Terminal` from the clip's `looping` flag (terminal by name) |
 | `com.jb.rts.player.DynamicAnimState` | one gdx-ai state node per loaded clip |
 | `com.jb.rts.player.PlayerAnimationFsm` | the machine: rule verdict, crossfade bookkeeping, clocks |
 | `com.jb.rts.player.FsmController` | owns the machine + graph + `ShapeRenderer`, writes the screen's fields |

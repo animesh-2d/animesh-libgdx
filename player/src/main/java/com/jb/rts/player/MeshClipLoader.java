@@ -366,8 +366,12 @@ public final class MeshClipLoader {
                 if (frameTimes != null && frameTimes.length != frames.size()) {
                     frameTimes = null;
                 }
+                // Honor the export's own "looping" flag for this animation on the bone-less path.
+                // It is never inferred from the name: a clip called runf_l loops exactly when the
+                // file says so, the same as a skinned clip. A missing flag means "does not loop".
+                boolean looping = Boolean.TRUE.equals(e.animationLooping.get(name));
                 VatPoseBaker.Result baked = VatPoseBaker.bake(
-                    e.name + "_" + name, frames, e.palette, frameRate(frames.size()),
+                    e.name + "_" + name, frames, e.palette, frameRate(frames.size()), looping,
                     frameTimes, e.stepVertices, attachmentSteps, e.uvs);
                 group = new VatInstancedMesh(baked.mesh(), baked.animation(), copies,
                     textureFor(baked.mesh()));

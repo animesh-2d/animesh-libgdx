@@ -102,6 +102,10 @@ The format produced by `JsonMeshExporter` (see `beispiel.json` and
   therefore must never be blended). `MeshExportLoader` exposes them as `animationFps`,
   `animationFrameTimes` and `animationStepFrames`; `MeshAnimationClip` plays exactly on
   `frameTimes` and honours the step mask (see `MESH_ANIMATION.md`).
+* Each animation's `looping` flag is a property of the clip, **not** of its name. `MeshExportLoader`
+  exposes it per animation as `MeshExport#animationLooping` (a missing flag means `false`), so the
+  bone-less playback path (`VatPoseBaker`) honors it exactly like a skinned clip does through
+  `MeshSkinClip.looping`. Nothing anywhere infers looping from an animation's name.
 * `yUp` (optional, default `true`) records the y orientation: the mesheditor's exporter negates
   the editor's y-down values (cartesian y-up) and writes `"yUp": true`; only exports that kept
   the y-down screen space write `"yUp": false`. Loaders leave the coordinates untouched and

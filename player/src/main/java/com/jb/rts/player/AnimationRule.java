@@ -5,24 +5,26 @@ import com.jb.rts.mesh.vat.VatAnimationData;
 import java.util.Locale;
 
 /**
- * The <b>playback rule</b> of one animation clip, inferred from its name and its baked
- * {@link VatAnimationData}. The FSM ({@link PlayerAnimationFsm}) uses it to decide which
- * transitions are allowed and where a finished clip returns to.
+ * The <b>playback rule</b> of one animation clip, derived from its baked {@link VatAnimationData}.
+ * The FSM ({@link PlayerAnimationFsm}) uses it to decide which transitions are allowed and where a
+ * finished clip returns to.
  *
- * <p>The player loads <em>arbitrary</em> exports at runtime, so nothing can be hard-wired: the
- * rules below are a convention over the animation names the mesheditor produces
- * ({@code idle}, {@code walk}, {@code run}, {@code defend}, {@code rest}, {@code attack},
- * {@code jump}, {@code hurt}, {@code die}, …). An unknown name is treated as
- * {@link #LOOPING} when the clip declares itself looping and as {@link #ONE_SHOT} otherwise,
- * so a new animation behaves sensibly without touching this class.</p>
+ * <p><b>Looping is a property of the clip, not of its name.</b> The player loads <em>arbitrary</em>
+ * exports at runtime, and the export's own {@code "looping"} flag is carried into
+ * {@link VatAnimationData} for <b>both</b> skinned and bone-less (pose-baked) files, so this class
+ * reads {@link VatAnimationData#looping()} directly. A clip called {@code runf_l} that declares
+ * {@code "looping": true} therefore loops, exactly like {@code walk}, and a {@code walk} that
+ * declares {@code "looping": false} plays once. Nothing is inferred from the spelling of a name.</p>
  *
  * <table summary="rule table">
  *   <tr><th>rule</th><th>behaviour</th></tr>
- *   <tr><td>{@link #LOOPING}</td><td>plays forever; may be interrupted by any other state</td></tr>
- *   <tr><td>{@link #ONE_SHOT}</td><td>plays once, blocks locomotion until it ends, then returns to
- *       {@code idle} (or the locomotion state it came from)</td></tr>
- *   <tr><td>{@link #TERMINAL}</td><td>plays once and holds the last frame; blocks every outgoing
- *       transition unless the user forces a blend</td></tr>
+ *   <tr><td>{@link #LOOPING}</td><td>clip declares itself looping; plays forever and may be
+ *       interrupted by any other state</td></tr>
+ *   <tr><td>{@link #ONE_SHOT}</td><td>clip does not loop; plays once, blocks locomotion while it
+ *       runs, then returns to {@code idle} (or the locomotion state it came from)</td></tr>
+ *   <tr><td>{@link #TERMINAL}</td><td>clip does not loop and has a terminal name ({@code die}, …);
+ *       plays once, holds the last frame and blocks every outgoing transition unless the user
+ *       forces a blend</td></tr>
  * </table>
  */
 public enum AnimationRule {
@@ -37,26 +39,9 @@ public enum AnimationRule {
     TERMINAL("Terminal");
 
     /**
-     * Lower-case animation names (without digits/separators) that always loop, even when the clip
-     * forgot to declare {@code looping}. Deliberately a small, documented set.
-     */
-    private static final String[] LOOPING_NAMES = {
-        "idle", "walk", "run", "sprint", "defend", "block", "guard", "rest", "fly", "swim",
-        "hover", "loop", "breathe", "crawl",
-    };
-
-    /**
-     * Lower-case animation names that <b>never</b> loop: they play once, lock the locomotion layer
-     * and then hand control back to idle (or the interrupted state). Listed explicitly so the
-     * convention wins over a {@code "looping": true} flag some legacy bakes carry on every clip.
-     */
-    private static final String[] ACTION_NAMES = {
-        "attack", "hit", "hurt", "damage", "shoot", "throw", "punch", "kick", "jump", "jumping",
-        "leap", "dodge", "roll", "cast", "spell", "skill", "emote", "wave", "taunt",
-    };
-
-    /**
-     * Lower-case animation names that play once and then hold the last frame forever.
+     * Lower-case animation names that play once and then <b>hold the last frame</b> forever
+     * ({@link #TERMINAL}). Only consulted for clips that do <b>not</b> loop: whether a clip loops is
+     * the clip's own {@code looping} flag, never its name.
      */
     private static final String[] TERMINAL_NAMES = {
         "die", "death", "dead", "dying", "corpse", "collapse",
@@ -89,34 +74,34 @@ public enum AnimationRule {
     }
 
     /**
-     * Infers the rule of an animation from its name and its baked clip.
+     * Derives the rule of an animation from its baked clip.
      *
-     * <p>The <b>name wins over the data</b>: the mesheditor exports a one-shot {@code die} clip
-     * whose last keyframe is a long hold, and some legacy pose bakes mark every clip looping. The
-     * declared {@code looping} flag is therefore only consulted for names this class does not
-     * know, and a one-frame clip is always {@link #ONE_SHOT} (there is nothing to loop).</p>
+     * <p>The clip's own {@code looping} flag is authoritative — <b>never</b> its name. A bone-less
+     * export (baked through {@link com.jb.rts.mesh.vat.VatPoseBaker}) and a skinned one (baked
+     * through {@link com.jb.rts.mesh.vat.VatSkinBaker}) both carry the file's {@code "looping"}
+     * value into {@link VatAnimationData}, so the two paths classify identically. A single-frame
+     * clip is always {@link #ONE_SHOT}: with one keyframe there is nothing to visibly loop.</p>
+     *
+     * <p>Only when the clip does <b>not</b> loop is the name consulted, and then solely to decide
+     * between the two non-looping behaviours: a terminal name (e.g. {@code die}) <em>holds</em> its
+     * last frame ({@link #TERMINAL}); every other non-looping clip is a {@link #ONE_SHOT} that
+     * returns to idle. That never overrides the loop flag above.</p>
      *
      * @param animationName the clip's name as the export wrote it (may be {@code null})
      * @param animation     the baked clip, or {@code null} when the animation failed to bake
      * @return the inferred rule, never {@code null}
      */
     public static AnimationRule infer(String animationName, VatAnimationData animation) {
+        // Looping comes straight from the data. A single frame cannot visibly loop, so it is a
+        // one-shot even if the file declares looping.
+        if (animation != null && animation.looping() && animation.frameCount() > 1) {
+            return LOOPING;
+        }
+        // Not looping: a terminal name holds its last frame instead of returning to idle; every
+        // other non-looping clip is a one-shot. This decides what happens *after* the clip only.
         String key = normalize(animationName);
         for (String terminal : TERMINAL_NAMES) {
             if (key.equals(terminal)) return TERMINAL;
-        }
-        for (String action : ACTION_NAMES) {
-            if (key.equals(action)) return ONE_SHOT;
-        }
-        // A single frame cannot loop: looping it looks identical. Checked before the looping names
-        // so that a one-pose "rest" is still an action (it then finishes immediately).
-        if (animation != null && animation.frameCount() <= 1) return ONE_SHOT;
-        for (String looping : LOOPING_NAMES) {
-            if (key.equals(looping)) return LOOPING;
-        }
-        if (animation != null && animation.looping()) {
-            // An explicit "looping": true is authoritative for names this class does not know.
-            return LOOPING;
         }
         return ONE_SHOT;
     }
