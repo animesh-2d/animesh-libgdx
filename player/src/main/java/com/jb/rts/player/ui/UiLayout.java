@@ -263,6 +263,15 @@ public final class UiLayout {
     public static final Color FSM_ARROW_ILLEGAL_COLOR = new Color(0.82f, 0.32f, 0.32f, 0.70f);
     /** Colour of the arrow that is currently being crossfaded. */
     public static final Color FSM_ARROW_ACTIVE_COLOR = new Color(1f, 0.72f, 0.25f, 1f);
+    /**
+     * Colour of a <b>suggested follow-up</b> arrow (cyan, dashed): the clip the file itself authored
+     * as the continuation, i.e. its first pose is the last pose of the clip the arrow starts at.
+     */
+    public static final Color FSM_SUGGESTED_COLOR = new Color(0.45f, 0.80f, 1f, 0.95f);
+    /** Dash length of a suggested follow-up arrow, in pixels. */
+    public static final float FSM_DASH_LENGTH = 7f;
+    /** Gap between two dashes of a suggested follow-up arrow, in pixels. */
+    public static final float FSM_DASH_GAP = 5f;
     /** Panel behind the tooltip text. */
     public static final Color FSM_TOOLTIP_FILL = new Color(0.08f, 0.09f, 0.11f, 0.92f);
     /** Border of the tooltip panel. */

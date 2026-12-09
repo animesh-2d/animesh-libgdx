@@ -1,9 +1,11 @@
 package com.jb.rts.player;
 
 import com.jb.rts.mesh.vat.VatAnimationData;
+import com.jb.rts.mesh.vat.VatFormat;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,12 +28,57 @@ class PlayerAnimationFsmTest {
 
     // ------------------------------------------------------------------ helpers
 
-    /** A clip of {@code seconds} length with an authored last keyframe time. */
+    /**
+     * A clip of {@code seconds} length with an authored last keyframe time.
+     *
+     * <p>Every clip's pose is a constant derived from its name, so no clip of the classic set
+     * accidentally starts where another one ends ({@link FollowUpAnalysis}) — a pose chain exists
+     * only where a test authors one.</p>
+     */
     private static VatAnimationData clip(String name, float seconds, boolean looping) {
         int frames = 3;
         float[] times = {0f, seconds / 2f, seconds};
-        return new VatAnimationData(name, 2, frames, 2f, looping, times,
-            new float[2 * frames * 16]);
+        float[] matrices = new float[2 * frames * 16];
+        Arrays.fill(matrices, poseOf(name));
+        return new VatAnimationData(name, 2, frames, 2f, looping, times, matrices);
+    }
+
+    /** A distinct constant pose per name, so unrelated clips never line up by accident. */
+    private static float poseOf(String name) {
+        return 100f * name.charAt(0) + name.length();
+    }
+
+    /**
+     * A one-shot clip (3 frames, 2 bones) that starts at pose {@code first} and ends at
+     * {@code last} — the way an export authors one clip handing over to the next.
+     */
+    private static VatAnimationData ramp(String name, boolean looping, float first, float last) {
+        float[] times = {0f, 0.5f, 1f};
+        int frames = times.length;
+        float[] matrices = new float[2 * frames * 16];
+        for (int frame = 0; frame < frames; frame++) {
+            float pose = frame == 0 ? first : frame == frames - 1 ? last : (first + last) / 2f;
+            for (int bone = 0; bone < 2; bone++) {
+                int offset = VatFormat.matrixFloatOffset(bone, frame, frames);
+                Arrays.fill(matrices, offset, offset + VatFormat.FLOATS_PER_MATRIX, pose + bone);
+            }
+        }
+        return new VatAnimationData(name, 2, frames, 3f, looping, times, matrices);
+    }
+
+    /**
+     * {@code jump_l → fly_l → land_l → walk_l}: the chain an export authors by ending each clip in the
+     * pose the next one starts with. {@code walk_l} loops and ends the chain.
+     */
+    private static PlayerAnimationFsm chainedFsm() {
+        List<String> names = List.of("idle", "walk_l", "jump_l", "fly_l", "land_l");
+        List<VatAnimationData> clips = List.of(
+            clip("idle", 1f, true),
+            ramp("walk_l", true, 40f, 40f),
+            ramp("jump_l", false, 10f, 20f),
+            ramp("fly_l", false, 20f, 30f),
+            ramp("land_l", false, 30f, 40f));
+        return new PlayerAnimationFsm(names, clips);
     }
 
     /** Names + clips for the classic locomotion/action/terminal set. */
@@ -272,7 +319,64 @@ class PlayerAnimationFsmTest {
         assertEquals("jump", fsm.current().name());
     }
 
-    // ------------------------------------------------------------------ terminal states
+    // ------------------------------------------------------------------ authored pose chains
+
+    @Test
+    void aFinishedActionChainsIntoTheClipItsLastPoseContinues() {
+        PlayerAnimationFsm fsm = chainedFsm();
+        fsm.setFadeSeconds(0f);
+        fsm.requestState(indexOf(fsm, "jump_l"));
+        fsm.update(1f);
+        assertEquals("fly_l", fsm.current().name(), "jump_l ends in fly_l's first pose");
+
+        fsm.update(1f);
+        assertEquals("land_l", fsm.current().name(), "fly_l ends in land_l's first pose");
+
+        fsm.update(1f);
+        assertEquals("walk_l", fsm.current().name(), "land_l ends on walk_l's first frame");
+    }
+
+    @Test
+    void theEndOfAChainIsAnOrdinaryLoopingState() {
+        PlayerAnimationFsm fsm = chainedFsm();
+        fsm.setFadeSeconds(0f);
+        fsm.requestState(indexOf(fsm, "jump_l"));
+        fsm.update(1f);
+        fsm.update(1f);
+        fsm.update(1f);
+        assertEquals("walk_l", fsm.current().name());
+
+        fsm.update(1.25f);
+        assertEquals(0.25f, fsm.localTime(), 1e-3f, "walk_l keeps looping after the chain ends");
+    }
+
+    @Test
+    void theAuthoredChainsAreExposedForTheGraph() {
+        PlayerAnimationFsm fsm = chainedFsm();
+        int jump = indexOf(fsm, "jump_l");
+        assertEquals(indexOf(fsm, "fly_l"), fsm.followUp(jump), "the dashed edge jump_l → fly_l");
+        assertEquals(indexOf(fsm, "walk_l"), fsm.followUp(indexOf(fsm, "land_l")));
+        assertEquals(-1, fsm.followUp(indexOf(fsm, "walk_l")), "a looping clip has no follow-up");
+    }
+
+    @Test
+    void anAmbiguousHandOffFallsBackToTheReturnStateInsteadOfGuessing() {
+        // jump_l ends where BOTH fly variants start (a mirrored pair): no unique successor.
+        List<String> names = List.of("walk_l", "jump_l", "fly_l", "fly_r");
+        List<VatAnimationData> clips = List.of(
+            ramp("walk_l", true, 40f, 40f),
+            ramp("jump_l", false, 10f, 20f),
+            ramp("fly_l", false, 20f, 30f),
+            ramp("fly_r", false, 20f, 31f));
+        PlayerAnimationFsm fsm = new PlayerAnimationFsm(names, clips);
+        fsm.setFadeSeconds(0f);
+        assertEquals(2, fsm.followUpAnalysis().followUps(1).length, "both variants continue jump_l");
+        assertEquals(-1, fsm.followUp(1), "so the machine must not pick one by itself");
+
+        fsm.requestState(1);
+        fsm.update(1f);
+        assertEquals("walk_l", fsm.current().name(), "it returns to the state it interrupted");
+    }
 
     @Test
     void terminalRuleAllowsNoExitButEveryTransitionStillHappens() {

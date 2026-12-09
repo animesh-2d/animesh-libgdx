@@ -22,14 +22,17 @@ import java.util.List;
  *   <li><b>Looping</b> states ({@code idle}, {@code walk}, {@code run}, {@code defend}, …) may go
  *       anywhere: they are the "movement" layer of the machine.</li>
  *   <li><b>One-shot</b> actions ({@code attack}, {@code jump}, {@code hurt}, …) play once: when the
- *       clip finishes ({@code localTime >= duration}) the machine returns to {@code idle} or to the
- *       locomotion state it interrupted.</li>
+ *       clip finishes ({@code localTime >= duration}) the machine continues with the clip whose first
+ *       pose is that clip's last pose (see {@link FollowUpAnalysis}) or, when there is no such
+ *       <em>authored follow-up</em>, returns to {@code idle} or to the locomotion state it
+ *       interrupted.</li>
  *   <li><b>Terminal</b> states ({@code die}) hold their last frame.</li>
  * </ul>
  * <p>The rules are <b>descriptive, not restrictive</b>: every request is carried out, whatever the
  * current state's rule says — a visualiser has to let the user try everything. What the rules still
  * decide is (1) which target {@link #isRuleAllowed(int) the graph marks as legal} (green) or
- * illegal (red), (2) where the machine returns to after a one-shot clip finished, and (3) how a
+ * illegal (red), (2) where the machine goes after a one-shot clip finished — its
+ * {@link #followUp(int) pose-continuous follow-up} first, then the return state — and (3) how a
  * clip's clock is read (looping clips wrap, terminal clips hold their last frame).</p>
  *
  * <h3>How the player consumes it</h3>
@@ -70,6 +73,9 @@ public final class PlayerAnimationFsm
 
     /** Inferred rule per state, so {@link #clearRuleOverrides()} can restore it. */
     private final AnimationRule[] inferredRules;
+
+    /** The file's authored pose-continuity successors, built once per loaded file. */
+    private final FollowUpAnalysis followUps;
 
     /** Clip length per state in seconds ({@code 0} = unknown), for completion detection. */
     private final float[] durations;
@@ -140,8 +146,13 @@ public final class PlayerAnimationFsm
     }
 
     /**
-     * Finishes a one-shot action whose clip reached its end: the machine returns to the state it
-     * interrupted (or {@code idle}). A terminal state never leaves by itself.
+     * Finishes a one-shot action whose clip reached its end.
+     *
+     * <p>The machine first tries the clip's <b>authored follow-up</b>: an export can chain one-shot
+     * clips by ending each one in the pose the next one starts with ({@code jump_l → fly_l →
+     * land_l}). That successor is unique ({@link FollowUpAnalysis#followUp(int)}) — an ambiguous
+     * hand-off is never chained. Only when the clip has none does the machine return to the state it
+     * interrupted (or {@code idle}). A terminal state never leaves by itself.</p>
      */
     private void completeFinishedAction() {
         DynamicAnimState state = currentState;
@@ -152,6 +163,14 @@ public final class PlayerAnimationFsm
         // Without authored timing there is no end to detect; the viewer can step or force it.
         if (duration <= 1e-6f) return;
         if (localTimes[index] < duration) return;
+        int chained = followUps.followUp(index);
+        if (chained >= 0) {
+            requestState(chained);
+            // A chain may end in a looping clip; the locomotion state entered before the chain is
+            // irrelevant then, so the next action starts its own bookkeeping from scratch.
+            if (rules[chained].loops()) returnIndex = -1;
+            return;
+        }
         requestState(returnIndex >= 0 ? returnIndex : idleIndex());
         returnIndex = -1;
     }
@@ -451,6 +470,26 @@ public final class PlayerAnimationFsm
         return index >= 0 && index < rules.length ? rules[index] : AnimationRule.LOOPING;
     }
 
+    /**
+     * The file's <b>pose-continuity analysis</b>: which clip's first pose continues which clip's last
+     * pose. Built once per load, GL-free, and read by the graph to draw the authored chains.
+     *
+     * @return the analysis of the loaded file, never {@code null}
+     */
+    public FollowUpAnalysis followUpAnalysis() {
+        return followUps;
+    }
+
+    /**
+     * The unique clip the machine chains into when state {@code index} finishes — the target of its
+     * dashed "suggested" edge in the graph.
+     *
+     * @param index index into the loaded animation list
+     * @return the follow-up index, or {@code -1} when there is none or it is ambiguous
+     */
+    public int followUp(int index) {
+        return followUps.followUp(index);
+    }
 
     // ------------------------------------------------------------------ configuration
 
@@ -552,6 +591,7 @@ public final class PlayerAnimationFsm
             durations[i] = clip != null ? clip.duration() : 0f;
             states[i] = new DynamicAnimState(i, names.get(i), rule, durations[i]);
         }
+        this.followUps = FollowUpAnalysis.of(clips);
         this.owner = this;
         this.currentState = states[startIndex()];
         this.previousState = null;

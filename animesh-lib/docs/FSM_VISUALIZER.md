@@ -30,8 +30,9 @@ transitions — a visualiser has to let you try every transition of a file. What
 
 1. **What the graph paints** — a target the rule allows is **green**, one it refuses is **red**. This
    is the only place the rules show, so "red but clickable" is intentional.
-2. **Where the machine returns to** after a one-shot clip finished (the locomotion state it
-   interrupted, or `idle`).
+2. **Where the machine goes after a one-shot clip finished** — the clip's **authored follow-up**
+   first (see [Authored follow-ups](#authored-follow-ups-pose-driven-chains)), then the locomotion
+   state it interrupted, then `idle`.
 3. **How a clip's clock is read** — looping clips wrap, terminal clips hold their last frame.
 
 A load places the machine on the clip the player starts drawing (animation 0), not on the inferred
@@ -60,7 +61,7 @@ behaviours (normalised: lower case, first word only, so `die`, `Dead` and `die (
 | Rule | Chosen by | Behaviour |
 |---|---|---|
 | **Looping** | `VatAnimationData.looping()` (the export's `"looping"` flag) | Plays forever; every target is green. |
-| **One-Shot → Idle** | `"looping": false` and a non-terminal name | Plays once; **paints** `idle`/`walk`/`run`/`sprint` red while it runs, then returns to the state it interrupted (or `idle`). Another action may take over (green). |
+| **One-Shot → Idle** | `"looping": false` and a non-terminal name | Plays once; **paints** `idle`/`walk`/`run`/`sprint` red while it runs, then continues with its **authored follow-up** if it has one, otherwise returns to the state it interrupted (or `idle`). Another action may take over (green). |
 | **Terminal** | `"looping": false` and a terminal name (`die`, `death`, `dead`, `dying`, `corpse`, `collapse`) | Plays once, holds the final frame, paints every exit red and never leaves by itself (use **Reset**). |
 
 A single-frame clip is always a one-shot (a one-pose loop looks identical, so it would read as a
@@ -74,6 +75,38 @@ identical for either kind of file.
 
 A one-shot whose clip has **no authored duration** (`duration() == 0`, e.g. a legacy pose bake) has
 no end to detect, so it stays until you transition away or press **Reset**.
+
+## Authored follow-ups (pose-driven chains)
+
+An export can be authored as a **chain of one-shot clips** that hand over seamlessly: `jump_l` ends in
+exactly the pose `fly_l` starts with, `fly_l` ends where `land_l` begins, `land_l` ends on `walk_l`'s
+first frame. Nothing in the file *names* that order — `jump_l` could be followed by anything — but the
+baked poses carry it, so the player reads it out of the data instead of guessing from clip names:
+
+- **Detection** (`com.jb.rts.player.FollowUpAnalysis`, GL-free). The last frame's baked bone matrices
+  of every clip that plays once are compared element-wise with the first frame's matrices of every
+  other clip. A candidate matches when the largest absolute difference stays within
+  `DEFAULT_EPSILON` (1e-3, translation columns included) and both clips bake the same `boneCount`.
+  A bone-less export bakes its expanded vertex rows as bones, so the very same test compares vertex
+  poses there. `FollowUpChainExportTest` guards that whole path: it bakes an inline export through
+  the same bone-less bake the player uses and fails if `jump_l → fly_l → land_l → walk_l` stops being
+  detected (or if the bake's row layout ever drifts from what the comparison assumes).
+- **Only a unique successor is chained.** An export with two clips that start with the same pose (a
+  mirrored `fly_l` / `fly_r` pair) is *reported* on the graph but never guessed: the machine falls back
+  to the interrupted locomotion state exactly as it did before. A clip is never its own follow-up, so
+  an action whose last pose equals its first cannot chain into itself forever.
+- **Only a non-looping clip can start a chain**, and only a clip with at least two frames: a looping
+  clip has no resting end pose, and a single-frame clip has no second pose to compare. The *end* of a
+  chain is normally a looping clip (`walk_l`), which then simply loops.
+- **When the chain is taken**: `PlayerAnimationFsm.completeFinishedAction()` runs when a one-shot's
+  clock reaches its announced length. It transitions to the unique follow-up when there is one,
+  otherwise to the interrupted locomotion state (or `idle`). Terminal clips never chain.
+- **What it costs**: one `O(clips² × bones)` pass per load with an early exit on the first differing
+  float, and only an `int[]` per state afterwards — no clip data is retained, and the graph allocates
+  nothing while drawing.
+
+The chains are visible before you play them: every follow-up is a **dashed cyan** arrow (see the next
+section), and the tooltip of its source node names the successor as `→ next`.
 
 ## What the graph shows
 
@@ -94,11 +127,16 @@ two or more steps apart are still shown (even at 24 clips), so the shape of the 
 | **green** | a **legal** target: the active state's rule allows this transition |
 | **red** | an **illegal** target: the rule refuses it — the graph's only "no" signal |
 | **amber** | the state being faded out; the running transition's arrow is amber with a dot walking along it |
+| **dashed cyan** | an **authored follow-up**: the target's first pose is the source's last pose — drawn for every such pair of the file, not just the active state's |
 
-Arrows use the same coding (green = legal, red = illegal, amber = the crossfade in flight).
+Arrows use the same coding (green = legal, red = illegal, amber = the crossfade in flight). The
+**dashed** cyan arrow is drawn *on top* of that coding because it answers a different question: the
+colour says what the **rule** allows, the dashing what the **file** authored. A dashed arrow is omitted
+only while its own transition is in flight (the amber arrow already shows it).
 
 **Click a node** to transition to it — always accepted, whatever the colour. **Hover** a node for a
-tooltip with its rule, clip length and whether the rule calls it `legal` or `blocked by rule`.
+tooltip with its rule, clip length, whether the rule calls it `legal` or `blocked by rule`, and
+`→ successor` when the clip has a unique authored follow-up.
 
 The click is part of the screen's input chain: the stage (panel, navigation bar, drop-downs) sees it
 first, so a widget always wins. Only a click that really hits a node is consumed; a click anywhere
@@ -115,6 +153,7 @@ else in the window falls through and keeps its original meaning.
 | **Time scale (x)** | 0 – 2× playback speed. |
 | **Reset** | Back to the start state, all clocks at 0, no crossfade — the way out of a terminal state. |
 | **readout** | Current clip, `← outgoing N%` during a fade, and `localTime / duration`. |
+| **rule line** | The active clip's rule (`Rule: One-Shot …`), `(overridden)` when you changed it, and `· chains into X` when the clip has a unique authored follow-up. |
 
 ## Diagnosing a click that does nothing
 
@@ -172,8 +211,9 @@ The feature is deliberately spread over small classes, so `MeshPlayer` stays rea
 | Class | Responsibility |
 |---|---|
 | `com.jb.rts.player.AnimationRule` | derives `Looping` / `One-Shot` / `Terminal` from the clip's `looping` flag (terminal by name) |
+| `com.jb.rts.player.FollowUpAnalysis` | the file's **pose-continuity chains**: which clip's last pose is which clip's first pose (GL-free, unit-tested) |
 | `com.jb.rts.player.DynamicAnimState` | one gdx-ai state node per loaded clip |
-| `com.jb.rts.player.PlayerAnimationFsm` | the machine: rule verdict, crossfade bookkeeping, clocks |
+| `com.jb.rts.player.PlayerAnimationFsm` | the machine: rule verdict, authored follow-up chaining, crossfade bookkeeping, clocks |
 | `com.jb.rts.player.FsmController` | owns the machine + graph + `ShapeRenderer`, writes the screen's fields |
 | `com.jb.rts.player.ui.FsmGraphLayout` | node/arrow geometry (GL-free, unit-tested; `moveTo` re-anchors without allocation) |
 | `com.jb.rts.player.ui.FsmGraphOverlay` | draws the graph, colours, tooltip, hit test (`place` re-anchors on resize) |

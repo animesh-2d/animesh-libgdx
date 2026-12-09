@@ -9,6 +9,7 @@ import com.badlogic.gdx.graphics.g2d.GlyphLayout;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
 import com.badlogic.gdx.graphics.glutils.ShapeRenderer;
 import com.jb.rts.player.DynamicAnimState;
+import com.jb.rts.player.FollowUpAnalysis;
 import com.jb.rts.player.PlayerAnimationFsm;
 
 /**
@@ -21,6 +22,13 @@ import com.jb.rts.player.PlayerAnimationFsm;
  * arrow carries a progress dot while the crossfade runs). Because the player never blocks a
  * transition, the colours are the only place where the rules show — the user sees what the machine
  * <em>would</em> allow while being free to try everything.</p>
+ *
+ * <p>A <b>dashed cyan</b> arrow marks an <em>authored follow-up</em>: the clip the file itself
+ * continues with, because the first pose of the target is the last pose of the source
+ * ({@link PlayerAnimationFsm#followUp(int)}, computed by
+ * {@link com.jb.rts.player.FollowUpAnalysis}). Those arrows are independent of the live rule colour —
+ * one shows what the export authored, the other what the rule allows — and the machine follows a
+ * unique dashed arrow by itself when the source clip finishes.</p>
  *
  * <p>The class owns no GPU resource: the {@link ShapeRenderer} is created and disposed by the
  * screen, the {@link BitmapFont} and {@link Batch} are the ones the HUD already draws with. Nothing
@@ -211,12 +219,13 @@ public final class FsmGraphOverlay {
         }
     }
 
-    /** Pass 2 (lines): the arrow shafts and the node borders. */
+    /** Pass 2 (lines): the arrow shafts, the suggested follow-ups and the node borders. */
     private void drawLinePass(ShapeRenderer shapes, PlayerAnimationFsm fsm) {
         shapes.begin(ShapeRenderer.ShapeType.Line);
         try {
             Gdx.gl.glLineWidth(UiLayout.FSM_LINE_WIDTH);
             drawArrowShafts(shapes, fsm);
+            drawSuggestedArrows(shapes, fsm);
             for (int i = 0; i < layout.nodeCount(); i++) {
                 shapes.setColor(borderColor(fsm, i));
                 shapes.circle(layout.nodeX(i), layout.nodeY(i), layout.nodeRadius(), CIRCLE_SEGMENTS);
@@ -305,6 +314,52 @@ public final class FsmGraphOverlay {
     }
 
     /**
+     * Draws a dashed cyan arrow for every <b>authored follow-up</b> of the loaded file — the edges the
+     * machine follows by itself when a one-shot clip ends (see {@link FollowUpAnalysis}).
+     *
+     * <p>An edge whose crossfade is running right now is skipped: its amber shaft and progress dot
+     * already show that transition, and a dashed line on top would only muddy the colour. Nothing is
+     * allocated — the target arrays belong to the analysis and {@link #segment} is a field.</p>
+     */
+    private void drawSuggestedArrows(ShapeRenderer shapes, PlayerAnimationFsm fsm) {
+        if (fsm == null) return;
+        FollowUpAnalysis followUps = fsm.followUpAnalysis();
+        if (followUps.isEmpty()) return;
+        int count = layout.nodeCount();
+        int activeFrom = activeFrom(fsm);
+        int activeTo = fsm.currentIndex();
+        for (int a = 0; a < count; a++) {
+            int[] targets = followUps.followUps(a);
+            for (int i = 0; i < targets.length; i++) {
+                int b = targets[i];
+                if (b >= count) continue;
+                if (a == activeFrom && b == activeTo) continue;
+                arrow.segment(a, b, segment);
+                if (arrowLength() < MIN_ARROW_LENGTH) continue;
+                shapes.setColor(UiLayout.FSM_SUGGESTED_COLOR);
+                drawDashes(shapes, segment[0], segment[1], segment[2], segment[3]);
+            }
+        }
+    }
+
+    /**
+     * Splits one segment into equal dashes (line pass), so an authored edge reads differently from a
+     * rule arrow. Allocates nothing; the loop is bounded by the arrow length.
+     */
+    private void drawDashes(ShapeRenderer shapes, float x0, float y0, float x1, float y1) {
+        float dx = x1 - x0, dy = y1 - y0;
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        if (len < MIN_ARROW_LENGTH) return;
+        float ux = dx / len, uy = dy / len;
+        float dash = UiLayout.FSM_DASH_LENGTH;
+        float step = dash + UiLayout.FSM_DASH_GAP;
+        for (float at = 0f; at < len; at += step) {
+            float end = Math.min(at + dash, len);
+            shapes.line(x0 + ux * at, y0 + uy * at, x0 + ux * end, y0 + uy * end);
+        }
+    }
+
+    /**
      * Colour of one arrow: amber for the running crossfade, otherwise green/red depending on whether
      * the rule of the <b>active</b> state allows the step into {@code target}.
      *
@@ -385,9 +440,13 @@ public final class FsmGraphOverlay {
     private void drawTooltip(Batch batch, BitmapFont font, PlayerAnimationFsm fsm) {
         DynamicAnimState state = fsm != null ? fsm.state(hovered) : null;
         if (state == null) return;
-        String text = fsm.rule(hovered).label() + "  "
-            + String.format(java.util.Locale.ROOT, "%.2fs", state.duration())
-            + "  " + (fsm.isRuleAllowed(hovered) ? "legal" : "blocked by rule");
+        StringBuilder text = new StringBuilder(fsm.rule(hovered).label());
+        text.append(String.format(java.util.Locale.ROOT, "  %.2fs", state.duration()))
+            .append(fsm.isRuleAllowed(hovered) ? "  legal" : "  blocked by rule");
+        // The authored chain (what the machine plays next when this clip finishes), if it is unique.
+        int followUp = fsm.followUp(hovered);
+        DynamicAnimState next = followUp >= 0 ? fsm.state(followUp) : null;
+        if (next != null) text.append("  \u2192 ").append(next.name());
 
         font.getData().setScale(UiLayout.FSM_TOOLTIP_SCALE);
         glyphs.setText(font, text);

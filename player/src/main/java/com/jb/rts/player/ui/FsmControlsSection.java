@@ -11,6 +11,7 @@ import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Array;
 import com.jb.rts.player.AnimationRule;
+import com.jb.rts.player.DynamicAnimState;
 import com.jb.rts.player.PlayerAnimationFsm;
 
 import java.util.List;
@@ -302,14 +303,20 @@ public final class FsmControlsSection extends Table {
         return text.toString();
     }
 
-    /** The rule of the state on screen, plus a note when it was overridden by hand. */
+    /**
+     * The rule of the state on screen, plus a note when it was overridden by hand and the clip the
+     * machine chains into when a unique authored follow-up exists (see {@code FollowUpAnalysis}).
+     */
     private static String ruleLineText(PlayerAnimationFsm fsm) {
         int index = fsm.currentIndex();
         if (index < 0) return "";
         AnimationRule rule = fsm.rule(index);
-        String text = "Rule: " + rule.label();
-        if (fsm.hasRuleOverride(index)) text += "  (overridden)";
-        return text + "  \u00b7  every state can be entered";
+        StringBuilder text = new StringBuilder("Rule: ").append(rule.label());
+        if (fsm.hasRuleOverride(index)) text.append("  (overridden)");
+        int followUp = fsm.followUp(index);
+        DynamicAnimState next = followUp >= 0 ? fsm.state(followUp) : null;
+        if (next != null) text.append("  \u00b7  chains into ").append(next.name());
+        return text.append("  \u00b7  every state can be entered").toString();
     }
 }
 

@@ -123,7 +123,8 @@ src/main/java/com/jb/rts/player/                        InstanceField (grid/rand
                                                         image with its fit mode), AssetChooser (Swing
                                                         file dialog off the render thread),
                                                         PlayerAnimationFsm / FsmController (state machine
-                                                        + graph), MeshFileResolver (path/classpath)
+                                                        + graph), FollowUpAnalysis (pose-chain
+                                                        detection), MeshFileResolver (path/classpath)
 src/main/java/com/jb/rts/player/ui/                     PlayerScreen, NavBar, HudOverlay, UiSkin, UiLayout,
                                                         ControlPanel, MeshPlayerControls,
                                                         FsmControlsSection, NumberSpinner, FsmGraphLayout,
@@ -132,9 +133,10 @@ src/main/java/com/jb/rts/player/                       VatDemoApplication (100k-
 src/main/java/com/jb/rts/player/desktop/              MeshPlayerLauncher (main class), HdWindow (windowed
                                                     16:9 HD window), VatDemoLauncher
 src/test/java                                        frame timing, y-orientation, path resolution,
-                                                     instance layout, instance-count entry, FSM rules
-                                                     and crossfade, spinner arithmetic, palette recolour
-                                                     and wheel/UI routing (live GL, opt-in)
+                                                     instance layout, instance-count entry, FSM rules,
+                                                     crossfade and pose chains, spinner arithmetic,
+                                                     palette recolour and wheel/UI routing (live GL,
+                                                     opt-in)
 ```
 
 The `com.jb.rts.player.ui` classes are a **copy** of the Scene2D chrome the rest of the Animesh
@@ -151,6 +153,7 @@ the player's layout and blending logic do not depend on a window.
 ```bash
 ./gradlew :player:test                    # GL-free: frame timing, orientation, export resolution,
                                           # instance layout/count entry, FSM rules + crossfade,
+                                          # pose-chain detection (unit + baked-export end-to-end),
                                           # spinner arithmetic, colour-table titles,
                                           # drag-pan arithmetic (ViewPan)
 ./gradlew :player:test -Panimesh.gl=true  # + VatPaletteGlTest, WheelRoutingGlTest,
