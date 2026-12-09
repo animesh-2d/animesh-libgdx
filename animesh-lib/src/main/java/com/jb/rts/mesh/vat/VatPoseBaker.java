@@ -4,6 +4,7 @@ import com.jb.rts.mesh.blend.BlendableMesh;
 import com.jb.rts.mesh.blend.ColorPalette;
 
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Bakes mesheditor <em>export poses</em> into the GPU-skinned VAT representation used by
@@ -35,6 +36,13 @@ import java.util.List;
  * VAT pipeline. For large meshes export a real bone skinning texture with the mesheditor's
  * {@code VatExporter} instead — one bone row per bone is orders of magnitude smaller.
  *
+ * <p><b>Guard.</b> {@link #bake} checks {@link #checkFits} <em>before</em> it allocates the matrix
+ * array: a pose bake that cannot fit {@code GL_MAX_TEXTURE_SIZE} (height = vertices, width =
+ * frames × 4) or the {@link #DEFAULT_MAX_MATRIX_BYTES} CPU budget fails with an
+ * {@link IllegalArgumentException} that names the exact cost instead of exhausting the heap. A
+ * renderer that knows the real GL limit passes it as {@link Limits} (as {@code MeshClipLoader}
+ * does).
+ *
  * <h3>Limitations (inherited from the export format)</h3>
  * <ul>
  *   <li><b>Colours are per vertex.</b> VAT holds one colour per vertex in the static buffer, so
@@ -58,10 +66,42 @@ public final class VatPoseBaker {
     /** Frame rate used by {@link #bake(String, List, ColorPalette)}. */
     public static final float DEFAULT_FPS = 30f;
 
+    /**
+     * Default cap for the CPU matrix array of one pose bake: <b>64 MiB</b>. It only catches bakes
+     * that could not be played anyway; the real GPU limit is {@link #Limits#maxTextureSize()}.
+     */
+    public static final long DEFAULT_MAX_MATRIX_BYTES = 64L * 1024 * 1024;
+
     private VatPoseBaker() {}
 
     /** A baked static bind-pose mesh plus the animation sampled by the VAT renderer. */
     public record Result(VatMeshData mesh, VatAnimationData animation) {}
+
+    /**
+     * Limits a pose bake is checked against before it allocates its matrix array.
+     *
+     * @param maxTextureSize {@code GL_MAX_TEXTURE_SIZE} of the target context (texture height =
+     *                       vertex rows, width = {@code frameCount * 4})
+     * @param maxMatrixBytes maximum CPU bytes the {@code vertexCount * frameCount * 16} float array
+     *                       may occupy
+     */
+    public record Limits(int maxTextureSize, long maxMatrixBytes) {
+
+        /** Limits of a desktop context: 16384 texels and a 64 MiB matrix budget. */
+        public static final Limits DEFAULT =
+            new Limits(16_384, DEFAULT_MAX_MATRIX_BYTES);
+
+        public Limits {
+            if (maxTextureSize <= 0) {
+                throw new IllegalArgumentException(
+                    "maxTextureSize must be > 0, was " + maxTextureSize);
+            }
+            if (maxMatrixBytes <= 0) {
+                throw new IllegalArgumentException(
+                    "maxMatrixBytes must be > 0, was " + maxMatrixBytes);
+            }
+        }
+    }
 
     /** Bakes with {@link #DEFAULT_FPS} (clip timing is not used by the VAT shader). */
     public static Result bake(String animationName, List<BlendableMesh> poses,
@@ -150,6 +190,26 @@ public final class VatPoseBaker {
                               ColorPalette palette, float fps, boolean looping,
                               float[] frameTimes, boolean[] stepVertices, boolean[] stepFrames,
                               float[] uvs) {
+        return bake(animationName, poses, palette, fps, looping, frameTimes, stepVertices,
+            stepFrames, uvs, Limits.DEFAULT);
+    }
+
+    /**
+     * Full form with explicit {@link Limits}: the matrix-texture size and the CPU matrix budget
+     * are checked <b>before</b> the {@code vertexCount * frameCount * 16} float array is
+     * allocated, so an oversized pose fallback fails for that clip instead of exhausting the
+     * heap.
+     *
+     * @throws IllegalArgumentException when the poses are missing/empty/disagree on topology, or
+     *                                  when the bake does not fit {@code limits}
+     */
+    public static Result bake(String animationName, List<BlendableMesh> poses,
+                              ColorPalette palette, float fps, boolean looping,
+                              float[] frameTimes, boolean[] stepVertices, boolean[] stepFrames,
+                              float[] uvs, Limits limits) {
+        if (limits == null) {
+            throw new IllegalArgumentException("limits cannot be null.");
+        }
         if (poses == null || poses.isEmpty()) {
             throw new IllegalArgumentException(
                 "At least one pose is required to bake a VAT animation.");
@@ -179,6 +239,11 @@ public final class VatPoseBaker {
             }
         }
 
+        int frameCount = poses.size();
+        // Before *any* allocation: an oversized bake must fail with its exact cost, not with an
+        // OutOfMemoryError halfway through the matrix array.
+        checkFits(animationName, vertexCount, frameCount, limits);
+
         float[] positions = new float[vertexCount * BlendableMesh.POSITION_FLOATS];
         System.arraycopy(bind.defaultPositions, 0, positions, 0,
             Math.min(bind.defaultPositions.length, positions.length));
@@ -200,7 +265,6 @@ public final class VatPoseBaker {
             boneNames[v] = "vertex" + v;
         }
 
-        int frameCount = poses.size();
         float[] matrices = bakeMatrices(poses, vertexCount, frameCount);
 
         // Per-frame colour overrides (fire flicker, flashes, …). Null when every frame uses the
@@ -218,6 +282,64 @@ public final class VatPoseBaker {
             animationName, vertexCount, frameCount, fps, looping, frameTimes, matrices,
             vertexCount, frameColors, stepFrames, frameColorIndices);
         return new Result(meshData, animationData);
+    }
+
+    // -----------------------------------------------------------------------
+    // Size guard
+    // -----------------------------------------------------------------------
+
+    /**
+     * CPU bytes one pose bake needs for its matrix array:
+     * {@code vertexCount * frameCount * VatFormat.FLOATS_PER_MATRIX * Float.BYTES}
+     * ({@code vertexCount * frameCount * 64}).
+     *
+     * @param vertexCount expanded vertices (= matrix rows)
+     * @param frameCount  frames of the clip (= 4 texels each)
+     */
+    public static long matrixBytes(int vertexCount, int frameCount) {
+        return (long) vertexCount * frameCount * VatFormat.FLOATS_PER_MATRIX * Float.BYTES;
+    }
+
+    /** Human-readable byte count for logs/messages, e.g. {@code "768 B"}, {@code "4.25 MiB"}. */
+    public static String formatBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        double kib = bytes / 1024.0;
+        if (kib < 1024) return String.format(Locale.ROOT, "%.1f KiB", kib);
+        double mib = kib / 1024.0;
+        if (mib < 1024) return String.format(Locale.ROOT, "%.2f MiB", mib);
+        double gib = mib / 1024.0;
+        if (gib < 1024) return String.format(Locale.ROOT, "%.2f GiB", gib);
+        return String.format(Locale.ROOT, "%.2f TiB", gib / 1024.0);
+    }
+
+    /**
+     * Throws when a pose bake of {@code vertexCount} rows × {@code frameCount} frames cannot fit
+     * {@code limits}, <b>without allocating anything</b>.
+     *
+     * <p>The matrix texture has one row per expanded vertex and {@code frameCount * 4} texels of
+     * width, so both axes must fit {@code GL_MAX_TEXTURE_SIZE}; the CPU matrix array
+     * ({@link #matrixBytes}) must fit the byte budget. The message names the exact cost and the
+     * limit so a failing clip can be reported instead of silently exhausting the heap.</p>
+     *
+     * @throws IllegalArgumentException when the bake exceeds the texture size or matrix budget
+     */
+    public static void checkFits(String animationName, int vertexCount, int frameCount,
+                                 Limits limits) {
+        if (limits == null) {
+            throw new IllegalArgumentException("limits cannot be null.");
+        }
+        int width = VatFormat.textureWidth(frameCount);
+        long bytes = matrixBytes(vertexCount, frameCount);
+        if (width <= limits.maxTextureSize() && vertexCount <= limits.maxTextureSize()
+                && bytes <= limits.maxMatrixBytes()) {
+            return;
+        }
+        throw new IllegalArgumentException(String.format(Locale.ROOT,
+            "Pose bake '%s' needs %d rows x %d frames = %s of matrices (texture %dx%d), which "
+                + "exceeds the pose-bake limits (GL_MAX_TEXTURE_SIZE %d, matrix budget %s). "
+                + "Shorten the clip, reduce the mesh, or export a bone skin with VatExporter.",
+            animationName, vertexCount, frameCount, formatBytes(bytes), width, vertexCount,
+            limits.maxTextureSize(), formatBytes(limits.maxMatrixBytes())));
     }
 
     // -----------------------------------------------------------------------

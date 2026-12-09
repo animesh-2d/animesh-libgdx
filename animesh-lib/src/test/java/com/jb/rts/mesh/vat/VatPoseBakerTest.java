@@ -253,4 +253,55 @@ class VatPoseBakerTest {
             }
         }
     }
+
+    // ------------------------------------------------------------------ allocation guard
+
+    /** The cost helper every log/message uses: {@code rows * frames * 64 bytes}. */
+    @Test
+    void matrixBytesNamesTheExactCpuCost() {
+        assertEquals(6L * 2 * 64, VatPoseBaker.matrixBytes(6, 2));
+        assertEquals("768 B", VatPoseBaker.formatBytes(768));
+        assertEquals("2.00 MiB", VatPoseBaker.formatBytes(2L * 1024 * 1024));
+    }
+
+    /**
+     * A pose bake whose matrix texture is taller than the context's {@code GL_MAX_TEXTURE_SIZE}
+     * must fail <b>before</b> the matrix array is allocated (6 rows > 4 texels), and the message
+     * must name the exact row × frame cost so the caller can report the offending clip.
+     */
+    @Test
+    void rejectsBakesThatExceedTheTextureLimit() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+            () -> VatPoseBaker.bake("demo_walk",
+                List.of(pose("demo_walk_0", new float[BIND.length])), palette(), 12f, false,
+                null, null, null, null, new VatPoseBaker.Limits(4, Long.MAX_VALUE)));
+
+        assertTrue(ex.getMessage().contains("6 rows x 1 frames"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("384 B"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("GL_MAX_TEXTURE_SIZE 4"), ex.getMessage());
+    }
+
+    /** The CPU matrix budget rejects a bake the GPU could hold, again without allocating. */
+    @Test
+    void rejectsBakesThatExceedTheMatrixBudget() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+            () -> VatPoseBaker.bake("demo_walk",
+                List.of(pose("demo_walk_0", new float[BIND.length])), palette(), 12f, false,
+                null, null, null, null, new VatPoseBaker.Limits(16_384, 128)));
+
+        assertTrue(ex.getMessage().contains("384 B"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("128 B"), ex.getMessage());
+    }
+
+    /** Limits that do fit must bake normally, and a degenerate limit is rejected up front. */
+    @Test
+    void acceptsBakesWithinTheLimits() {
+        VatPoseBaker.Result result = VatPoseBaker.bake("demo_walk",
+            List.of(pose("demo_walk_0", new float[BIND.length])), palette(), 12f, false,
+            null, null, null, null, new VatPoseBaker.Limits(16_384, 768));
+        assertEquals(6, result.animation().boneCount());
+
+        assertThrows(IllegalArgumentException.class, () -> new VatPoseBaker.Limits(0, 1024));
+        assertThrows(IllegalArgumentException.class, () -> new VatPoseBaker.Limits(4096, 0));
+    }
 }

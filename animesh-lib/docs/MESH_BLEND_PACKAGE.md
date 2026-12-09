@@ -19,7 +19,9 @@ Key ideas
   still produce a smooth gradient).
 * **Per-triangle colours.** A shared vertex may have a different colour in different triangles.
   `MeshExportLoader` therefore *expands* the mesh so every triangle-corner is its own vertex.
-* **Bones are ignored.**
+* **Bones are parsed, not blended.** A `"skin"` block (or legacy v2/3 bone weights) becomes
+  `MeshExport#skin` + one `MeshSkinClip` per animation for the VAT skinning path
+  (`VAT_INSTANCING.md`); the pose blend itself interpolates positions only.
 
 Quick start
 -----------

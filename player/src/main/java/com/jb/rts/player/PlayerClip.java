@@ -10,6 +10,10 @@ import com.jb.rts.mesh.vat.VatInstancedMesh;
  * {@link #group} (or a {@link AnimationBlend} of two clips' groups) as one instanced draw call. The
  * batch is owned by the screen: whoever built the list must {@code dispose()} every
  * {@link #group} when another file is loaded.</p>
+ *
+ * <p>Clips of one export do not have to come from the same bake: {@link ClipBakePlan} keeps most
+ * animations on the shared skin and pose-bakes only the odd ones. {@link AnimationBlend} therefore
+ * mixes a pair only when their matrix rows mean the same thing.</p>
  */
 public final class PlayerClip {
 

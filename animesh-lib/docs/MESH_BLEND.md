@@ -55,8 +55,10 @@ Module highlights
 -----------------
 * `ColorPalette` — indexed, mutable colour palette (max 64). `fromJson(JsonValue)`.
 * `MeshExportLoader` — loads a mesheditor export JSON into a `MeshExport` (palette + all poses).
-  Bones are ignored.
-* `MeshExport` — bundle: `name`, `palette`, `meshes` (all poses), `sharedVertexCount`.
+  A `"skin"` block (or the legacy v2/3 bone weights) is parsed into `MeshExport#skin` and one
+  `MeshSkinClip` per animation; the CPU blender below does not use them (see `VAT_INSTANCING.md`).
+* `MeshExport` — bundle: `name`, `palette`, `meshes` (all poses), `skin`/`skinClips`,
+  `sharedVertexCount`.
 * `BlendableMesh` — one pose: `positions[]` (x,y), `colorIndices[]`, `indices[]`.
 * `MeshBlendTable` — registry; `loadExport(FileHandle)`, `byPrefix(...)`, etc.
 * `MeshBlender` — single mesh, up to 4 blended poses in one draw call.
@@ -72,7 +74,9 @@ Module highlights
 Input file format (mesheditor export JSON)
 ------------------------------------------
 The format produced by `JsonMeshExporter` (see `beispiel.json` and
-`assets/meshes/tree_redwood-export.json`). Bones are ignored.
+`assets/meshes/tree_redwood-export.json`). The pose blender only reads the poses; bones are
+nevertheless parsed into `MeshExport#skin`/`skinClips` so the VAT skinning path can use them
+(see `VAT_INSTANCING.md`).
 
 ```json
 {

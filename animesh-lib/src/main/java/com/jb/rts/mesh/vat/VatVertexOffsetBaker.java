@@ -178,9 +178,22 @@ public final class VatVertexOffsetBaker {
     }
 
 
-    /** True when the facts the baker relies on line up (vertex counts, one pose per frame). */
-    private static boolean isAlignable(BlendableMesh bindPose, MeshSkin skin, MeshSkinClip clip,
-                                       List<BlendableMesh> frames) {
+    /**
+     * True when the facts the baker relies on line up: one pose per clip frame, matching vertex
+     * counts and usable default/offset arrays.
+     *
+     * <p>Callers that bake a subset of an export's clips ({@code MeshClipLoader} does, so one
+     * unalignable clip does not force every animation onto the pose fallback) use this before
+     * {@link #bakeAll}: {@code bakeAll} rejects the whole list as soon as one clip fails this
+     * check.</p>
+     *
+     * @param bindPose the exported bind pose (the skin's bind positions)
+     * @param skin     the export's skin
+     * @param clip     the animation's baked bone matrices
+     * @param frames   the animation's poses, one per clip frame
+     */
+    public static boolean isAlignable(BlendableMesh bindPose, MeshSkin skin, MeshSkinClip clip,
+                                      List<BlendableMesh> frames) {
         if (bindPose == null || skin == null || clip == null || frames == null) return false;
         int vertexCount = skin.vertexCount();
         int frameCount = clip.frameCount;

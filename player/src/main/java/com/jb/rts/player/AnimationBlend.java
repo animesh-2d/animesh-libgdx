@@ -6,6 +6,7 @@ import com.badlogic.gdx.utils.Disposable;
 import com.jb.rts.mesh.vat.VatAnimationBlender;
 import com.jb.rts.mesh.vat.VatAnimationData;
 import com.jb.rts.mesh.vat.VatInstancedMesh;
+import com.jb.rts.mesh.vat.VatMeshData;
 
 /**
  * The <b>crossfade batch</b> of the mesh player: one extra VAT batch that plays the mix of the clip
@@ -19,8 +20,9 @@ import com.jb.rts.mesh.vat.VatInstancedMesh;
  * texture upload per frame.</p>
  *
  * <p>Blending needs the two clips to share their mesh (identical expanded vertex count) and their
- * bone table size; otherwise {@link #error()} explains why the preview fell back to the plain
- * clip. All GL work happens on the render thread, in the caller's frame.</p>
+ * matrix layout — the same skin, or two pose-baked clips ({@link #sameMatrixLayout}); otherwise
+ * {@link #error()} explains why the preview fell back to the plain clip. All GL work happens on
+ * the render thread, in the caller's frame.</p>
  *
  * <p>The blended batch <b>does not own</b> the export texture — it is handed to it by the screen
  * and lives as long as the export.</p>
@@ -76,6 +78,13 @@ public final class AnimationBlend implements Disposable {
             error = "The clips have different geometry ("
                 + fromClip.meshData().vertexCount() + " / "
                 + toClip.meshData().vertexCount() + " vertices).";
+            failed = true;
+            return null;
+        }
+        if (!sameMatrixLayout(fromClip.meshData(), fromClip.animation(),
+                              toClip.meshData(), toClip.animation())) {
+            error = "The clips were baked for different skins (one skinned, one pose-baked), "
+                + "so their bone matrices cannot be mixed.";
             failed = true;
             return null;
         }
@@ -143,6 +152,56 @@ public final class AnimationBlend implements Disposable {
             group.dispose();
             group = null;
         }
+    }
+
+    /**
+     * Whether two clips may be mixed: their matrix rows must mean the same thing.
+     *
+     * <p>Two skinned clips of one export (the {@code SKINNED}/{@code REST} groups of
+     * {@link ClipBakePlan}) share the very same {@link VatMeshData} instance, so identity is enough.
+     * Two pose-baked clips each own their mesh, but every row is one expanded vertex weighted 1 —
+     * the layout {@link com.jb.rts.mesh.vat.VatPoseBaker} writes — so they mix too. A skinned clip
+     * against a pose-baked one is <b>refused</b>: their row counts can match by coincidence while
+     * row {@code i} addresses a bone in one clip and a vertex in the other, which
+     * {@link VatAnimationBlender} would happily mix into nonsense.</p>
+     *
+     * <p>Package-private (and GL-free) so a headless test can pin the rule; the batches themselves
+     * need a GL context.</p>
+     */
+    static boolean sameMatrixLayout(VatMeshData aMesh, VatAnimationData aAnimation,
+                                    VatMeshData bMesh, VatAnimationData bAnimation) {
+        if (aMesh == bMesh) {
+            return true;
+        }
+        return isPoseBake(aMesh, aAnimation) && isPoseBake(bMesh, bAnimation);
+    }
+
+    /**
+     * True when row {@code v} of the matrices skins vertex {@code v} with weight 1, i.e. the mesh
+     * was baked by {@link com.jb.rts.mesh.vat.VatPoseBaker} (one translation bone per expanded
+     * vertex). A skinned export can only look like this by accident, and then the rows still mean
+     * exactly what a pose bake means, so mixing stays correct.
+     */
+    private static boolean isPoseBake(VatMeshData mesh, VatAnimationData animation) {
+        int vertices = mesh.vertexCount();
+        if (animation == null || animation.boneCount() != vertices) {
+            return false;
+        }
+        int[] boneIds = mesh.boneIds();
+        float[] weights = mesh.weights();
+        int influences = mesh.influences();
+        for (int v = 0; v < vertices; v++) {
+            int base = v * influences;
+            if (weights[base] != 1f) {
+                return false;
+            }
+            for (int k = 0; k < influences; k++) {
+                if (boneIds[base + k] != v) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** Frees the blended batch; the export texture and the source batches stay owned elsewhere. */

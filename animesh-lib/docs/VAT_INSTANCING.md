@@ -317,12 +317,16 @@ writes one `<mesh>.vat` per model this way.
 
 ### JSON exports (version 6)
 
-`JsonMeshExporter` writes a `"skin"` block — bone table, bind transforms (from
-`mesh.defaultPose`), expanded `boneIds`/`weights` (top-3, normalized) and `sourceVertex` — plus
+`JsonMeshExporter` writes a `"skin"` block (introduced in version 4) — bone table, bind transforms
+(from `mesh.defaultPose`), expanded `boneIds`/`weights` (top-3, normalized) and `sourceVertex` — plus
 per-frame `boneMatrices` and `frameTimes`/`looping`. `MeshExportLoader` parses it into
 `MeshSkin` + `MeshSkinClip`, and `VatSkinBaker` repacks the 6-float matrices into the
-16-float texture layout (no trigonometry at runtime). `MeshPlayer` uses this path when the
-export has bones and falls back to `VatPoseBaker` (one translation bone per vertex) otherwise.
+16-float texture layout (no trigonometry at runtime). `MeshPlayer` decides <b>per animation
+group</b> (`MeshClipLoader` → `ClipBakePlan`): every group whose clip aligns with its poses shares
+one widened skin (`VatVertexOffsetBaker.bakeAll`, blendable), the `rest` pose gets one identity
+frame on that skin, and only groups that cannot align (bone-less export, missing clip, frame-count
+mismatch) fall back to `VatPoseBaker` (one translation bone per vertex, not blendable). One odd
+clip therefore no longer downgrades the whole export.
 
 **Version 5** adds the attachment data: the top-level `stepVertices` array is expanded
 into the per-vertex step mask described in §3b, and every frame may carry an informational
@@ -403,6 +407,13 @@ vertices, appends one row per union vertex and returns one result per clip, all 
 skin. `VatSkinBaker.meshData(bindPose, sharedSkin, palette, …)` then yields one `VatMeshData` for
 every animation, and the clips' matrices line up. The mesh player does exactly that.
 
+**Clips that cannot share the skin.** A bone-less export, a missing clip or a clip whose frame
+count does not match its poses is pose-baked on its own (`ClipBakePlan` decides per animation
+group, so the rest of the export keeps the shared, blendable skin). Such a clip **must not** be
+mixed with a skinned one: its rows are vertices, not bones. `AnimationBlend` therefore refuses a
+pair whose layouts differ (`AnimationBlend.sameMatrixLayout`) and reports the reason instead of
+letting coincidentally equal row counts produce garbage.
+
 **Updating a running batch.** `VatInstancedMesh.updateAnimation(next)` swaps the clip without
 rebuilding the mesh, the VAO or the shader program: it rewrites the bone-matrix texture (and the
 colour strip) with `glTexSubImage2D` (`VatBoneTexture#update`, `VatFrameColorTexture#update`). The
@@ -448,6 +459,12 @@ vertex shader with a second bone texture and a per-instance weight.
   (`VatFile` has no colour block), so playing a `.vat` shows the bind-pose colours.
 * **Frames edited without bones** (or produced by blending two poses) can deviate slightly; that is
   what `VatExporter.ValidationReport` reports (`maxError`/`meanError` in export units).
+* **The pose fallback is size-guarded before it allocates.** `VatPoseBaker.bake(..., Limits)`
+  checks its cost (`rows × frames × 64 bytes`, texture = `frames × 4` wide and one row per expanded
+  vertex) against `GL_MAX_TEXTURE_SIZE` and a 64 MiB CPU budget *before* the matrix array is
+  allocated; `MeshClipLoader` passes the context's real `GL_MAX_TEXTURE_SIZE` and logs the exact
+  cost of every pose-baked clip. A clip that does not fit is reported as that clip's
+  `PlayerClip.error` — it no longer risks an `OutOfMemoryError` for the whole export.
 * Instances inside one call are not depth/alpha sorted — keep one VAT group per draw layer, or
   sort the instances **before** adding them. The mesh `z` coordinate still works because it is
   passed through unchanged. The mesh player places its crowd through `InstanceField`, which always

@@ -68,7 +68,9 @@ frozen state).
 
 Both playback paths carry the same flag: a skinned export keeps it on `MeshSkinClip.looping`
 (`VatSkinBaker`), and a bone-less export keeps it in `MeshExport.animationLooping`, which
-`MeshClipLoader` passes to `VatPoseBaker`. So the rule table is identical for either kind of file.
+`MeshClipLoader` passes to `VatPoseBaker`. A skinned export whose odd clip had to fall back to the
+pose bake keeps the flag on `MeshExport.animationLooping` for that clip only. So the rule table is
+identical for either kind of file.
 
 A one-shot whose clip has **no authored duration** (`duration() == 0`, e.g. a legacy pose bake) has
 no end to detect, so it stays until you transition away or press **Reset**.

@@ -19,7 +19,11 @@ import java.util.List;
  *       colours and pay nothing.</li>
  * </ul>
  *
- * <p>Bones are deliberately <b>ignored</b> – they are irrelevant to the image-space blend.
+ * <p>The CPU blend pipeline only needs the poses above, but bones are <b>not</b> ignored: a
+ * version-4 {@code "skin"} block (or legacy v2/3 bone weights) is parsed into {@link #skin} and one
+ * {@link MeshSkinClip} per animation ({@link #skinClips}), which is what the GPU skinning path
+ * ({@code VatSkinBaker}) uses. The poses stay available for the CPU blend renderer and for the
+ * bone-less pose bake ({@code VatPoseBaker}).
  */
 public final class MeshExport {
 

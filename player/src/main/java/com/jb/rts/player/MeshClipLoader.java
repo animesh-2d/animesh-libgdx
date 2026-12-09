@@ -10,7 +10,9 @@ import com.jb.rts.mesh.blend.MeshExportLoader;
 import com.jb.rts.mesh.blend.MeshSkin;
 import com.jb.rts.mesh.blend.MeshSkinClip;
 import com.jb.rts.mesh.vat.VatAnimationData;
+import com.jb.rts.mesh.vat.VatBoneTexture;
 import com.jb.rts.mesh.vat.VatFile;
+import com.jb.rts.mesh.vat.VatFormat;
 import com.jb.rts.mesh.vat.VatInstancedMesh;
 import com.jb.rts.mesh.vat.VatMeshData;
 import com.jb.rts.mesh.vat.VatPoseBaker;
@@ -32,9 +34,12 @@ import java.util.Map;
  *
  * <ul>
  *   <li>the <b>model texture</b> of an export (version 6) — one picture serves every clip;</li>
- *   <li>one {@link VatInstancedMesh} per animation, baked through {@link VatSkinBaker} (shared-skin
- *       path, the prerequisite for blending) or, for exports without usable clips, through
- *       {@link VatPoseBaker} (per-clip bake, no blending).</li>
+ *   <li>one {@link VatInstancedMesh} per animation, baked through {@link VatSkinBaker} whenever its
+ *       clip can share the export's skin (the prerequisite for blending) and through
+ *       {@link VatPoseBaker} for every group that cannot (bone-less exports, missing or
+ *       unalignable clips). The decision is made per group by {@link ClipBakePlan}, so one odd
+ *       animation no longer forces the whole export onto the pose path and no longer disables
+ *       blending for the clips that <em>do</em> fit the skin.</li>
  * </ul>
  *
  * <p>A loader instance is single-use: construct it, read {@link #result()}, then keep it around as
@@ -202,11 +207,94 @@ public final class MeshClipLoader {
 
     // ------------------------------------------------------------------ baking
 
-    /** One clip per pose group: the shared-skin path if possible, else the per-pose fallback. */
+    /**
+     * Bakes one clip per pose group, each group on the path {@link ClipBakePlan} chose.
+     *
+     * <p>All {@link ClipBakePlan.Kind#SKINNED} groups share one widened skin
+     * ({@link VatVertexOffsetBaker#bakeAll}) and therefore one {@link VatMeshData}, so they can be
+     * blended. Every other group is baked on its own through {@link VatPoseBaker}. A failure stays
+     * local to its group: it becomes a {@link PlayerClip} with an {@link PlayerClip#error} while
+     * the rest of the export keeps playing.</p>
+     */
     private List<PlayerClip> buildClips(MeshExport e, int copies) {
         Map<String, List<BlendableMesh>> byName = groupPoses(e);
-        List<PlayerClip> skinned = buildSkinnedClips(e, byName, copies);
-        return skinned != null ? skinned : buildPoseClips(e, byName, copies);
+        ClipBakePlan plan = ClipBakePlan.of(e, byName);
+
+        List<VatVertexOffsetBaker.Result> patched = List.of();
+        MeshSkin sharedSkin = null;
+        VatMeshData sharedMeshData = null;
+        if (plan.hasSkinned()) {
+            try {
+                List<ClipBakePlan.Group> skinned = plan.skinnedGroups();
+                patched = VatVertexOffsetBaker.bakeAll(e.meshes.get(0), e.skin,
+                    skinnedClips(skinned), skinnedFrames(skinned),
+                    VatVertexOffsetBaker.DEFAULT_EPSILON);
+                sharedSkin = patched.get(0).skin();
+                sharedMeshData = VatSkinBaker.meshData(e.meshes.get(0), sharedSkin, e.palette,
+                    e.stepVertices, e.uvs);
+            } catch (IllegalArgumentException ex) {
+                Gdx.app.log("MeshClipLoader", "WARNING: cannot bake one shared skin ("
+                    + ex.getMessage() + ") - baking those clips through the pose fallback; "
+                    + "they cannot be blended.");
+                plan = plan.withoutSkinned("the shared skin bake failed: " + ex.getMessage());
+                patched = List.of();
+                sharedSkin = null;
+                sharedMeshData = null;
+            }
+        }
+
+        VatPoseBaker.Limits poseLimits = poseLimits();
+        List<PlayerClip> result = new ArrayList<>();
+        for (ClipBakePlan.Group groupPlan : plan.groups()) {
+            String name = groupPlan.name();
+            List<BlendableMesh> frames = groupPlan.frames();
+            VatInstancedMesh group = null;
+            String error = null;
+            try {
+                if (groupPlan.kind() == ClipBakePlan.Kind.SKINNED && sharedSkin != null) {
+                    VatVertexOffsetBaker.Result patch =
+                        patchedFor(plan.skinnedGroups(), patched, name);
+                    VatAnimationData animation = VatSkinBaker.animation(e.name + "_" + name,
+                        sharedSkin, patch.clip(), frames, e.palette);
+                    group = new VatInstancedMesh(sharedMeshData, animation, copies,
+                        textureFor(sharedMeshData));
+                    Gdx.app.log("MeshClipLoader", "  -> VAT skin group '" + name + "' created ("
+                        + sharedSkin.boneCount() + " matrix rows, " + animation.frameCount()
+                        + " frames" + colorInfo(group) + vertexOffsetInfo(patch) + ")");
+                } else if (groupPlan.kind() == ClipBakePlan.Kind.REST) {
+                    // The rest pose needs no per-frame geometry: identity matrices on the skin are
+                    // enough. If a failed shared bake demoted the clips, `e.skin` still works.
+                    MeshSkin restSkin = sharedSkin != null ? sharedSkin : e.skin;
+                    VatMeshData restMesh = sharedMeshData != null ? sharedMeshData
+                        : VatSkinBaker.meshData(e.meshes.get(0), restSkin, e.palette,
+                            e.stepVertices, e.uvs);
+                    VatAnimationData animation =
+                        VatSkinBaker.restAnimation(restSkin, frameRate(1));
+                    group = new VatInstancedMesh(restMesh, animation, copies,
+                        textureFor(restMesh));
+                    Gdx.app.log("MeshClipLoader", "  -> VAT rest group '" + name + "' created ("
+                        + restSkin.boneCount() + " matrix rows, 1 frame" + colorInfo(group) + ")");
+                } else {
+                    if (groupPlan.reason() != null) {
+                        Gdx.app.log("MeshClipLoader", "  pose fallback '" + name + "': "
+                            + groupPlan.reason());
+                    }
+                    group = bakePoseGroup(e, name, frames, copies, poseLimits);
+                }
+            } catch (RuntimeException ex) {
+                error = ex.getMessage();
+                Gdx.app.error("MeshClipLoader", "Cannot build VAT group for animation '"
+                    + name + "': " + error);
+            }
+            result.add(new PlayerClip(name,
+                group != null ? group.animation().frameCount() : frames.size(), group, error));
+        }
+        if (sharedSkin != null) {
+            Gdx.app.log("MeshClipLoader", "Shared skin: " + sharedSkin.boneCount()
+                + " matrix rows for " + plan.skinnedGroups().size()
+                + " clip(s) - those animations can be blended.");
+        }
+        return result;
     }
 
     /** Groups the export's poses by animation name, preserving their export order. */
@@ -224,19 +312,6 @@ public final class MeshClipLoader {
                 + entry.getValue().size() + " frames");
         }
         return byName;
-    }
-
-    /**
-     * Returns the baked clip called {@code name}, or {@code null}.
-     *
-     * @param clips the export's baked clips
-     * @param name  the clip name to find
-     */
-    private static MeshSkinClip clipNamed(List<MeshSkinClip> clips, String name) {
-        for (MeshSkinClip clip : clips) {
-            if (clip.name.equals(name)) return clip;
-        }
-        return null;
     }
 
     /** Log suffix describing the per-frame colour strip of a group ({@code ""} when it has none). */
@@ -265,128 +340,81 @@ public final class MeshClipLoader {
     }
 
     /**
-     * Skinned path: bakes <b>all clips against one shared skin</b> and reuses one
-     * {@link VatMeshData} for every animation.
+     * Bakes one pose group with {@link VatPoseBaker}, honoring the export's authored keyframe
+     * times, attachment switches and {@code looping} flag.
      *
-     * @return the clips, or {@code null} when the export cannot use one shared skin (then
-     *         {@link #buildPoseClips} takes over; blending is impossible in that case)
+     * <p>The exact matrix cost is logged and checked against the context's
+     * {@code GL_MAX_TEXTURE_SIZE} and {@link VatPoseBaker#DEFAULT_MAX_MATRIX_BYTES} <b>before</b>
+     * the baker allocates its matrix array; an oversized clip fails here (and becomes a
+     * {@link PlayerClip#error}) instead of exhausting the heap.</p>
      */
-    private List<PlayerClip> buildSkinnedClips(MeshExport e,
-                                               Map<String, List<BlendableMesh>> byName,
-                                               int copies) {
-        if (e.skin == null || e.meshes.isEmpty()) return null;
-        BlendableMesh bindPose = e.meshes.get(0);
-
-        // Collect the groups that have a baked clip; a hand-animated vertex adds a matrix row,
-        // so baking each clip on its own gives every clip a different row count.
-        List<MeshSkinClip> clipList = new ArrayList<>();
-        List<List<BlendableMesh>> framesPerClip = new ArrayList<>();
-        List<String> groupNames = new ArrayList<>();
-        for (Map.Entry<String, List<BlendableMesh>> entry : byName.entrySet()) {
-            MeshSkinClip clip = clipNamed(e.skinClips, entry.getKey());
-            if (clip == null) continue;
-            groupNames.add(entry.getKey());
-            clipList.add(clip);
-            framesPerClip.add(entry.getValue());
+    private VatInstancedMesh bakePoseGroup(MeshExport e, String name, List<BlendableMesh> frames,
+                                           int copies, VatPoseBaker.Limits limits) {
+        boolean[] attachmentSteps = e.animationStepFrames.get(name);
+        if (attachmentSteps != null && attachmentSteps.length != frames.size()) {
+            attachmentSteps = null;
         }
-        if (clipList.isEmpty()) return null;
-
-        List<VatVertexOffsetBaker.Result> patched;
-        try {
-            patched = VatVertexOffsetBaker.bakeAll(bindPose, e.skin, clipList, framesPerClip,
-                VatVertexOffsetBaker.DEFAULT_EPSILON);
-        } catch (IllegalArgumentException ex) {
-            Gdx.app.log("MeshClipLoader", "WARNING: cannot bake one shared skin ("
-                + ex.getMessage() + ") - falling back to per-group bakes; blending is disabled.");
-            return null;
+        // Authored keyframe times keep the export's speed and carry the editor's zero-length
+        // attachment switch pairs (the pose path has no step mask to fall back on, because a
+        // .vat container cannot store one).
+        float[] frameTimes = e.animationFrameTimes.get(name);
+        if (frameTimes != null && frameTimes.length != frames.size()) {
+            frameTimes = null;
         }
+        // Honor the export's own "looping" flag for this animation on the bone-less path. It is
+        // never inferred from the name: a clip called runf_l loops exactly when the file says so,
+        // the same as a skinned clip. A missing flag means "does not loop".
+        boolean looping = Boolean.TRUE.equals(e.animationLooping.get(name));
 
-        MeshSkin sharedSkin = patched.get(0).skin();
-        VatMeshData meshData = VatSkinBaker.meshData(bindPose, sharedSkin, e.palette,
-            e.stepVertices, e.uvs);
-        List<PlayerClip> result = new ArrayList<>();
-        for (Map.Entry<String, List<BlendableMesh>> entry : byName.entrySet()) {
-            String name = entry.getKey();
-            List<BlendableMesh> frames = entry.getValue();
-            int clipIndex = groupNames.indexOf(name);
-            VatInstancedMesh group = null;
-            String error = null;
-            try {
-                VatAnimationData animation;
-                VatVertexOffsetBaker.Result patch = null;
-                if (clipIndex >= 0) {
-                    patch = patched.get(clipIndex);
-                    animation = VatSkinBaker.animation(e.name + "_" + name, sharedSkin,
-                        patch.clip(), frames, e.palette);
-                } else if ("rest".equals(name)) {
-                    animation = VatSkinBaker.restAnimation(sharedSkin, frameRate(1));
-                } else {
-                    // A group without a baked clip cannot share the skin: use the pose path.
-                    return null;
-                }
-                group = new VatInstancedMesh(meshData, animation, copies, textureFor(meshData));
-                Gdx.app.log("MeshClipLoader", "  -> VAT skin group '" + name + "' created ("
-                    + sharedSkin.boneCount() + " matrix rows, " + animation.frameCount()
-                    + " frames" + colorInfo(group) + vertexOffsetInfo(patch) + ")");
-            } catch (RuntimeException ex) {
-                error = ex.getMessage();
-                Gdx.app.error("MeshClipLoader", "Cannot build VAT group for animation '"
-                    + name + "': " + error);
-            }
-            result.add(new PlayerClip(name,
-                group != null ? group.animation().frameCount() : frames.size(), group, error));
-        }
-        Gdx.app.log("MeshClipLoader", "Shared skin: " + sharedSkin.boneCount()
-            + " matrix rows for " + clipList.size() + " clip(s) - animations can be blended.");
-        return result;
+        int rows = frames.get(0).vertexCount();
+        Gdx.app.log("MeshClipLoader", "  pose bake '" + name + "': " + rows + " rows x "
+            + frames.size() + " frames = " + VatPoseBaker.formatBytes(
+                VatPoseBaker.matrixBytes(rows, frames.size())) + " matrices (texture "
+            + VatFormat.textureWidth(frames.size()) + "x" + rows + ", limit "
+            + limits.maxTextureSize() + ")");
+        VatPoseBaker.Result baked = VatPoseBaker.bake(
+            e.name + "_" + name, frames, e.palette, frameRate(frames.size()), looping,
+            frameTimes, e.stepVertices, attachmentSteps, e.uvs, limits);
+        VatInstancedMesh group = new VatInstancedMesh(baked.mesh(), baked.animation(), copies,
+            textureFor(baked.mesh()));
+        Gdx.app.log("MeshClipLoader", "  -> VAT pose group '" + name + "' created ("
+            + baked.mesh().vertexCount() + " vertices, "
+            + baked.animation().frameCount() + " frames" + colorInfo(group) + ")");
+        return group;
     }
 
     /**
-     * Legacy / fallback path: bakes every pose group on its own ({@link VatPoseBaker}). Each group
-     * gets its own {@link VatMeshData} and bone table, so blending is only possible when the tables
-     * happen to have the same size.
+     * Limits every pose bake is checked against before it allocates its matrix array: the real
+     * {@code GL_MAX_TEXTURE_SIZE} (rows = expanded vertices, width = frames * 4) and the library's
+     * {@link VatPoseBaker#DEFAULT_MAX_MATRIX_BYTES 64 MiB} CPU budget.
      */
-    private List<PlayerClip> buildPoseClips(MeshExport e, Map<String, List<BlendableMesh>> byName,
-                                           int copies) {
-        List<PlayerClip> result = new ArrayList<>();
-        for (Map.Entry<String, List<BlendableMesh>> entry : byName.entrySet()) {
-            String name = entry.getKey();
-            List<BlendableMesh> frames = entry.getValue();
-            VatInstancedMesh group = null;
-            String error = null;
-            try {
-                boolean[] attachmentSteps = e.animationStepFrames.get(name);
-                if (attachmentSteps != null && attachmentSteps.length != frames.size()) {
-                    attachmentSteps = null;
-                }
-                // Authored keyframe times keep the export's speed and carry the editor's
-                // zero-length attachment switch pairs (the pose path has no step mask to fall
-                // back on, because a .vat container cannot store one).
-                float[] frameTimes = e.animationFrameTimes.get(name);
-                if (frameTimes != null && frameTimes.length != frames.size()) {
-                    frameTimes = null;
-                }
-                // Honor the export's own "looping" flag for this animation on the bone-less path.
-                // It is never inferred from the name: a clip called runf_l loops exactly when the
-                // file says so, the same as a skinned clip. A missing flag means "does not loop".
-                boolean looping = Boolean.TRUE.equals(e.animationLooping.get(name));
-                VatPoseBaker.Result baked = VatPoseBaker.bake(
-                    e.name + "_" + name, frames, e.palette, frameRate(frames.size()), looping,
-                    frameTimes, e.stepVertices, attachmentSteps, e.uvs);
-                group = new VatInstancedMesh(baked.mesh(), baked.animation(), copies,
-                    textureFor(baked.mesh()));
-                Gdx.app.log("MeshClipLoader", "  -> VAT pose group '" + name + "' created ("
-                    + baked.mesh().vertexCount() + " vertices, "
-                    + baked.animation().frameCount() + " frames" + colorInfo(group) + ")");
-            } catch (RuntimeException ex) {
-                error = ex.getMessage();
-                Gdx.app.error("MeshClipLoader", "Cannot build VAT group for animation '"
-                    + name + "': " + error);
-            }
-            result.add(new PlayerClip(name,
-                group != null ? group.animation().frameCount() : frames.size(), group, error));
+    private static VatPoseBaker.Limits poseLimits() {
+        return new VatPoseBaker.Limits(VatBoneTexture.maxTextureSize(),
+            VatPoseBaker.DEFAULT_MAX_MATRIX_BYTES);
+    }
+
+    /** The clips of the skinned groups, in the order {@code bakeAll} expects. */
+    private static List<MeshSkinClip> skinnedClips(List<ClipBakePlan.Group> groups) {
+        List<MeshSkinClip> clips = new ArrayList<>(groups.size());
+        for (ClipBakePlan.Group group : groups) clips.add(group.clip());
+        return clips;
+    }
+
+    /** The poses of the skinned groups, in the order {@code bakeAll} expects. */
+    private static List<List<BlendableMesh>> skinnedFrames(List<ClipBakePlan.Group> groups) {
+        List<List<BlendableMesh>> frames = new ArrayList<>(groups.size());
+        for (ClipBakePlan.Group group : groups) frames.add(group.frames());
+        return frames;
+    }
+
+    /** The shared-skin bake belonging to {@code name}; the list is aligned with the plan. */
+    private static VatVertexOffsetBaker.Result patchedFor(List<ClipBakePlan.Group> groups,
+                                                          List<VatVertexOffsetBaker.Result> patched,
+                                                          String name) {
+        for (int i = 0; i < groups.size(); i++) {
+            if (groups.get(i).name().equals(name)) return patched.get(i);
         }
-        return result;
+        throw new IllegalStateException("No shared-skin bake for animation '" + name + "'.");
     }
 
     // ------------------------------------------------------------------ coordinates

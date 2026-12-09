@@ -13,7 +13,8 @@ import java.util.List;
  * <h3>Input format</h3>
  * This is the self-describing document produced by the editor's JSON exporter. The real-life
  * examples the tests use live in {@code test-assets/meshes} (e.g. {@code tree_redwood-export.json},
- * {@code dino_longneck-export.json}). Structure (all bones ignored):
+ * {@code dino_longneck-export.json}). Structure (bones arrive as a version-4 {@code "skin"} block or
+ * the legacy top-level {@code "bones"} table and become a {@link MeshSkin}, see below):
  * <pre>{@code
  * {
  *   "name": "tree_redwood",
@@ -106,7 +107,12 @@ import java.util.List;
  * mesheditor's own renderer ignores them as well. The count is exposed as
  * {@link MeshExport#skippedTriangles}.
  *
- * <p>Bones and animations' bone transforms are <b>ignored</b>.
+ * <p><b>Bones are not ignored.</b> A version&nbsp;4 {@code "skin"} block (or the legacy
+ * version&nbsp;2/3 top-level {@code "bones"} weights plus per-frame centre/direction keyframes) is
+ * parsed by {@link SkinExportParser} into a {@link MeshSkin} and one {@link MeshSkinClip} per
+ * animation. {@link MeshExport#skin} and {@link MeshExport#skinClips} expose them for GPU skinning
+ * ({@code VatSkinBaker}), while {@link #meshes} still holds the per-frame pose snapshots used by the
+ * CPU blend renderer and by the bone-less pose bake ({@code VatPoseBaker}).
  */
 public final class MeshExportLoader {
 
