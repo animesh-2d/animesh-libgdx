@@ -110,7 +110,11 @@ tasks.register('runVatDemo', JavaExec) {
     mainClass = 'com.jb.rts.player.desktop.VatDemoLauncher'
     classpath = sourceSets.main.runtimeClasspath
     workingDir = project.projectDir
-    ['vat.instances', 'vat.autoexit', 'vat.debug', 'vat.single', 'vat.benchmark']
+    // System properties the demo understands (see VatDemoApplication's javadoc). They are
+    // forwarded so `./gradlew :player:runVatDemo -Pvat.pattern=2` works instead of having to
+    // build a classpath by hand.
+    ['vat.instances', 'vat.autoexit', 'vat.debug', 'vat.single', 'vat.benchmark', 'vat.file',
+     'vat.pattern']
         .each { prop ->
             if (project.hasProperty(prop)) {
                 jvmArgs "-D${prop}=${project.property(prop)}"

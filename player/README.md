@@ -44,6 +44,7 @@ too), so a broken export never leaves you stuck.
 | mouse wheel | zooms the drawing area (top-right corner shows the factor); over the parameter panel or the navigation bar it belongs to the UI — it scrolls the panel's form instead |
 | left-drag | pans the drawing area — the grabbed copy stays under the cursor at every zoom level. Only the instance grid moves: the FSM graph, the HUD, the panel and the navigation bar keep their place. A drag that starts on a widget or on a graph node belongs to the UI, and dragging the panel scrolls its form instead |
 | W A S D / arrow keys | pan |
+| **T** | cycles the **diagnostic body mask** of the VAT instanced shader: off, **neutral** (the veins darkened) and **owned** (the veins painted in solar gold). It is evaluated on the *rest pose* (`v_localPos`, captured before skinning), so the veins bend with the limbs, and it is anti-aliased with `fwidth`, so it stays readable when a copy is only 5 x 5 px. The top-right corner names the active mask, so an overlay is never mistaken for the mesh's real colours. Off by default and free when off (one uniform comparison) - see [`animesh-lib/docs/VAT_INSTANCING.md`](../animesh-lib/docs/VAT_INSTANCING.md#3d-diagnostic-rest-pose-body-mask-optional-off-by-default) |
 | **Close**, **Esc** | exit |
 | **F9** | toggles the diagnostics trace — every graph click is then logged under the `FsmTrace` tag, so a click that does nothing names the gate it died at (see [`animesh-lib/docs/FSM_VISUALIZER.md`](../animesh-lib/docs/FSM_VISUALIZER.md#diagnosing-a-click-that-does-nothing)) |
 
@@ -157,8 +158,9 @@ the player's layout and blending logic do not depend on a window.
                                           # spinner arithmetic, colour-table titles,
                                           # drag-pan arithmetic (ViewPan)
 ./gradlew :player:test -Panimesh.gl=true  # + VatPaletteGlTest, WheelRoutingGlTest,
-                                          # MeshPlayerFsmGlTest, MeshPlayerPanGlTest and
-                                          # ScreenBackgroundGlTest (need a GPU, hidden window)
+                                          # MeshPlayerFsmGlTest, MeshPlayerPanGlTest,
+                                          # ScreenBackgroundGlTest and
+                                          # VatDiagnosticPatternGlTest (need a GPU, hidden window)
 ```
 
 The `*GlTest` classes need a real GL context. `VatPaletteGlTest` draws a mesh, edits a palette
@@ -177,7 +179,11 @@ per-axis world-per-pixel ratio and pointer ownership. `ScreenBackgroundGlTest` w
 loads it as the background, draws it (clear + image) and reads texels back: the image must show at
 the window's centre, a **Fit** picture must leave the clear colour visible in the bars, and a failed
 second load must keep the picture the user already had. `ScreenBackgroundTest` covers the same
-placement maths and the live-colour contract without a window.
+placement maths and the live-colour contract without a window. `VatDiagnosticPatternGlTest` draws one
+quad that fills the viewport and reads the frame buffer back for the three diagnostic body-mask
+modes: **off** must leave every pixel untouched, **neutral** may only darken, and **owned** must
+paint the boosted team colour over the same mask — the only way to catch a uniform that is declared
+but never uploaded, which leaves the overlay invisible without any GL error.
 All of them are **opt-in** so that a headless CI needs no display; GLFW also requires the OS main
 thread on macOS, so run them on Windows/Linux.
 

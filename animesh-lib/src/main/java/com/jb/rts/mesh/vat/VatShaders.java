@@ -4,8 +4,21 @@ import com.badlogic.gdx.Application;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 /**
  * GLSL sources for the GPU skinning stage.
+ *
+ * <p>The GLSL itself lives in two resource files that ship inside the jar —
+ * {@code src/main/resources/com/jb/rts/mesh/vat/vat.vert} and {@code vat.frag} — so it can be
+ * edited with syntax highlighting and diffed as a shader. This class is only the assembly layer:
+ * it prepends the dialect header, fills the {@code __TOKEN__} lines of the bodies (sampler
+ * declarations) and compiles the pair. {@code assets/} is not involved: a consumer of the library
+ * has nothing to copy.</p>
  *
  * <p>A single shader body is used for both dialects; only the {@code #version} header (and the
  * {@code highp} sampler qualifier required by GLSL ES) differ:
@@ -42,6 +55,16 @@ import com.badlogic.gdx.graphics.glutils.ShaderProgram;
  * {@link #UNIFORM_TEXTURE} (texture unit 4) and multiplies it by that tint; fully transparent
  * texels are discarded. Untextured meshes are byte-identical to the previous shader behaviour.
  *
+ * <h3>Rest-pose position for diagnostics</h3>
+ * The vertex shader captures {@code a_position.xy} <b>before</b> skinning and forwarding it as
+ * {@code v_localPos}. The fragment shader's optional body mask
+ * ({@link #UNIFORM_DEBUG_PATTERN}, see {@code VatInstancedMesh#setDebugPattern}) derives its
+ * veins from that value, so a marking is glued to the rest pose and bends with the limbs instead
+ * of sliding over the screen. The value arrives in <b>mesh units</b>; the batch normalises it with
+ * the bind-pose bounds ({@link #UNIFORM_LOCAL_MIN}, {@link #UNIFORM_LOCAL_SIZE}) so the pattern
+ * fits a mesh authored in millimetres and one authored in metres without retuning. With
+ * {@code u_debugPattern = 0} (the default) the fragment shader is a no-op besides one comparison.
+ *
  * <h3>Gated attachments (size 0)</h3>
  * A <b>gated</b> attachment is a bone whose baked matrix has scale&nbsp;0 for the frames in which
  * it is "off": the position and orientation are kept, so every vertex weighted to it collapses
@@ -68,6 +91,8 @@ public final class VatShaders {
     public static final String ATTR_WEIGHTS        = "a_weights";
     /** Per-vertex model texture coordinate (only present when the mesh has UVs). */
     public static final String ATTR_TEXCOORD       = "a_texcoord0";
+    /** Per-vertex pattern coverage (only present when the mesh paints a pattern). */
+    public static final String ATTR_PATTERN        = "a_pattern";
     public static final String ATTR_INSTANCE_POS   = "a_instancePos";
     public static final String ATTR_INSTANCE_FRAME = "a_instanceFrame";
     public static final String ATTR_INSTANCE_ROT   = "a_instanceRot";
@@ -101,204 +126,132 @@ public final class VatShaders {
     /** {@code 1.0} when {@link #UNIFORM_TEXTURE} holds the mesh's model texture. */
     public static final String UNIFORM_HAS_TEXTURE = "u_hasTexture";
 
+    // ---- optional surface pattern (see VatMeshData#patternWeights) ----------------------
+
+    /** Sampler of the optional <b>tiled pattern texture</b> (texture unit 5). */
+    public static final String UNIFORM_PATTERN_TEXTURE = "u_patternTexture";
+    /** {@code 1.0} when {@link #UNIFORM_PATTERN_TEXTURE} holds a tile and the pattern is on. */
+    public static final String UNIFORM_HAS_PATTERN_TEXTURE = "u_hasPatternTexture";
+    /** Origin of the pattern projection, in rest-pose (mesh) units — the pattern bone centre. */
+    public static final String UNIFORM_PATTERN_ORIGIN = "u_patternOrigin";
+    /** Unit direction of the tile grid's first axis, in rest-pose space — the pattern bone. */
+    public static final String UNIFORM_PATTERN_DIR = "u_patternDir";
+    /** Tile size in mesh units: one texture repeat per {@code u_patternSpacing} units. */
+    public static final String UNIFORM_PATTERN_SPACING = "u_patternSpacing";
+    /** Colour a painted marking is pulled towards — the team colour (RGB {@code 0..1}). */
+    public static final String UNIFORM_PATTERN_COLOR = "u_patternColor";
+    /** Global strength of the pattern ({@code 0} = invisible, {@code 1} = full paint). */
+    public static final String UNIFORM_PATTERN_STRENGTH = "u_patternStrength";
+
+    // ---- diagnostic rest-pose body mask (see VatInstancedMesh#setDebugPattern) ----------
+
+    /**
+     * Mask mode: {@link #PATTERN_OFF} (default), {@link #PATTERN_NEUTRAL} or {@link #PATTERN_OWNED}.
+     * The pattern is derived from {@code v_localPos}, so it is glued to the rest pose.
+     */
+    public static final String UNIFORM_DEBUG_PATTERN = "u_debugPattern";
+    /** Team colour the owned preview paints the mask with (default solar gold {@code #FFB830}). */
+    public static final String UNIFORM_DEBUG_COLOR = "u_debugColor";
+    /** Bind-pose bounds used to normalise {@code v_localPos}: the {@code (x, y)} minimum. */
+    public static final String UNIFORM_LOCAL_MIN = "u_localMin";
+    /** Bind-pose bounds used to normalise {@code v_localPos}: the {@code (width, height)} extent. */
+    public static final String UNIFORM_LOCAL_SIZE = "u_localSize";
+
+    /** {@link #UNIFORM_DEBUG_PATTERN} value that draws the mesh unchanged. */
+    public static final int PATTERN_OFF = 0;
+    /** Mask mode that paints the mask as "not owned" ({@code base × 0.55}). */
+    public static final int PATTERN_NEUTRAL = 1;
+    /** Mask mode that paints the mask in {@link #UNIFORM_DEBUG_COLOR}. */
+    public static final int PATTERN_OWNED = 2;
+
     private VatShaders() {}
 
     // -----------------------------------------------------------------------
-    // Complete vertex shader body (shared by both dialects)
+    // Shader sources — packaged resources, filled in per dialect
     // -----------------------------------------------------------------------
 
     /**
-     * The complete, optimized vertex shader. {@code __BONES_UNIFORM__} and
-     * {@code __FRAME_COLORS_UNIFORM__} are replaced with the dialect-specific sampler
-     * declarations ({@code highp} is mandatory for vertex texture fetch on GLSL ES).
+     * Class path location of the shared vertex body. It ships <b>inside</b> {@code animesh-lib.jar}
+     * ({@code src/main/resources}), so a consumer never has to copy a shader into
+     * {@code assets/} — and the body cannot drift away from the Java that fills its tokens.
      */
-    static final String VERTEX_BODY = """
-            // ---- static (bind pose) vertex stream --------------------------------------
-            in vec3  a_position;        // bind-pose position (x, y, z = draw order)
-            in vec4  a_color;           // Usage.ColorPacked per-vertex RGBA
-            in vec3  a_boneIds;         // up to 3 bone rows  (into the VAT texture)
-            in vec3  a_weights;         // matching blend weights, sum == 1.0
-            in vec2  a_texcoord0;       // model texture coordinate (only when the mesh has UVs)
+    public static final String VERTEX_RESOURCE = "com/jb/rts/mesh/vat/vat.vert";
 
-            // ---- per-instance stream (updated every frame) ------------------------------
-            in vec2  a_instancePos;     // world position of this entity
-            in float a_instanceFrame;   // fractional frame index, e.g. 4.5
-            in float a_instanceRot;     // rotation in radians
-            in vec2  a_instanceScale;   // per-entity scale (1,1 = unchanged)
-            in vec4  a_instanceTint;    // per-entity tint (1,1,1,1 = unchanged)
+    /** Class path location of the shared fragment body (see {@link #VERTEX_RESOURCE}). */
+    public static final String FRAGMENT_RESOURCE = "com/jb/rts/mesh/vat/vat.frag";
 
-            uniform mat4  u_projTrans;  // camera.combined
-            uniform float u_frameCount; // number of baked frames in u_bones
-            uniform float u_loop;       // 1.0 = wrap the last frame back to frame 0
+    /**
+     * The two bodies, read from the jar on first use. The JVM's class initialisation makes this
+     * lazy and thread-safe without locking: code that only reads this class's constants never
+     * pays for the file system, and the first shader costs one read for both stages.
+     */
+    private static final class Source {
+        static final String VERTEX = read(VERTEX_RESOURCE);
+        static final String FRAGMENT = read(FRAGMENT_RESOURCE);
+    }
 
-            // ---- optional per-frame colour strip (RGBA8, one texel per vertex and frame) ---
-            uniform float u_hasFrameColors;   // 1.0 = sample u_frameColors instead of a_color
-            uniform float u_colorRowLength;   // texels per row of the strip (wraps at this width)
-            uniform float u_colorVertexCount; // vertex rows of the strip
+    /** A {@code __TOKEN__} that nothing replaced (its line in the .vert/.frag went away). */
+    private static final Pattern TOKEN = Pattern.compile("__[A-Z][A-Z0-9_]*__");
 
-            __BONES_UNIFORM__
-            __FRAME_COLORS_UNIFORM__
-            __STEP_UNIFORM__
-            __STEP_FRAMES_UNIFORM__
+    /**
+     * Reads a shader body from the class path and normalises its line endings to {@code \n}, so a
+     * CRLF checkout compiles to the same GLSL (and reports the same line numbers) as an LF one.
+     *
+     * @throws IllegalStateException when the resource is missing or unreadable — a packaging
+     *         mistake, which would otherwise surface as an empty shader and a confusing GL error
+     */
+    private static String read(String resource) {
+        ClassLoader loader = VatShaders.class.getClassLoader();
+        InputStream stream = loader != null
+            ? loader.getResourceAsStream(resource)
+            : ClassLoader.getSystemResourceAsStream(resource);
+        if (stream == null) {
+            throw new IllegalStateException("Shader resource '" + resource + "' is missing from"
+                + " the class path. It ships inside animesh-lib.jar, so a shading, filtering or"
+                + " repackaging step dropped it.");
+        }
+        try (InputStream in = stream) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8)
+                .replace("\r\n", "\n")
+                .replace('\r', '\n');
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read shader resource '" + resource + "'", e);
+        }
+    }
 
-            // ---- attachment step mask (one texel per vertex, RGBA8) --------------------
-            uniform float u_hasStep;        // 1.0 = u_step holds the attachment mask
-            uniform float u_stepRowLength;  // texels per row of the mask
+    /**
+     * Fails loudly while the message is still readable: a leftover token is not valid GLSL, and
+     * {@link String#replace} would otherwise drop it into the shader silently.
+     */
+    private static String resolved(String source) {
+        Matcher token = TOKEN.matcher(source);
+        if (token.find()) {
+            throw new IllegalStateException("Shader placeholder '" + token.group()
+                + "' was never replaced: the token in vat.vert / vat.frag no longer matches the"
+                + " assembly in VatShaders.");
+        }
+        return source;
+    }
 
-            // ---- per-frame attachment step flags (one texel per frame, RGBA8) ---------
-            uniform float u_hasStepFrames;      // 1.0 = u_stepFrames holds the flags
-            uniform float u_stepFrameRowLength; // texels per row of the frame mask
+    /**
+     * The dialect header. {@code highp} is mandatory in the vertex stage (it fetches texels);
+     * the fragment stage only mixes 8-bit colours, so it stays at {@code mediump} on ES.
+     */
+    private static String header(boolean esProfile, boolean vertexStage) {
+        if (!esProfile) return "#version 150\n";
+        return "#version 300 es\n#ifdef GL_ES\nprecision "
+            + (vertexStage ? "highp" : "mediump") + " float;\n#endif\n";
+    }
 
-            // ---- optional model texture (sampled in the fragment shader) ---------------
-            uniform float u_hasTexture;         // 1.0 = the mesh is drawn with u_texture
-
-            out vec4 v_color;
-            out vec2 v_uv;
-
-            // One column of the baked 4x4 matrix of `bone` at `frame`.
-            // Texture layout: x = frame * 4 + column, y = bone.
-            vec4 boneColumn(int bone, int frame, int column) {
-                return texelFetch(u_bones, ivec2(frame * 4 + column, bone), 0);
-            }
-
-            /**
-             * Colour of `vertex` at `frame` from the per-frame strip. The strip is stored
-             * row-major with `u_colorRowLength` texels per row, so a mesh with more vertices
-             * than GL_MAX_TEXTURE_SIZE still fits.
-             */
-            vec4 frameColor(int frame, int vertex) {
-                int texel = frame * int(u_colorVertexCount) + vertex;
-                int row   = int(u_colorRowLength);
-                return texelFetch(u_frameColors, ivec2(texel % row, texel / row), 0);
-            }
-
-            /**
-             * True when `vertex` is attachment geometry and must not be blended
-             * between two frames (attachment placed ↔ collapsed to size 0).
-             */
-            bool isStepVertex(int vertex) {
-                if (u_hasStep <= 0.5) return false;
-                int row = int(u_stepRowLength);
-                return texelFetch(u_step, ivec2(vertex % row, vertex / row), 0).r > 0.5;
-            }
-
-            /**
-             * True when the attachment state changes at `frame` relative to the
-             * previous frame. The interval that ends at such a frame is snapped.
-             */
-            bool frameIsStep(int frame) {
-                if (u_hasStepFrames <= 0.5) return false;
-                int row = int(u_stepFrameRowLength);
-                return texelFetch(u_stepFrames, ivec2(frame % row, frame / row), 0).r > 0.5;
-            }
-
-            /**
-             * Linear-blend skinning of a single influence for one frame.
-             * Matrices are column-major:  c0 = (m00,m10,0,0)  c1 = (m01,m11,0,0)
-             *                              c3 = (m03,m13,0,1)  c2 = (0,0,1,0)  -- skipped
-             * so   x' = m00*x + m01*y + m03   and   y' = m10*x + m11*y + m13.
-             */
-            vec2 skinFrame(int bone, float weight, vec2 p, int frame) {
-                if (weight <= 0.0) {
-                    return vec2(0.0);
-                }
-                vec4 c0 = boneColumn(bone, frame, 0);
-                vec4 c1 = boneColumn(bone, frame, 1);
-                vec4 c3 = boneColumn(bone, frame, 3);
-                return vec2(c0.x * p.x + c1.x * p.y + c3.x,
-                            c0.y * p.x + c1.y * p.y + c3.y) * weight;
-            }
-
-            /**
-             * Blends the <b>skinned positions</b> of the two neighbouring frames instead of the
-             * matrix columns. Same number of texture fetches, but exactly the editor's frame
-             * blending and no shrinkage when the bone rotation between frames is large.
-             */
-            vec2 skin(int bone, float weight, vec2 p, int f0, int f1, float t) {
-                return mix(skinFrame(bone, weight, p, f0),
-                           skinFrame(bone, weight, p, f1), t);
-            }
-
-            void main() {
-                // ---- frame N / N+1 selection -------------------------------------------
-                float frames = u_frameCount;
-                float f = u_loop > 0.5
-                        ? mod(a_instanceFrame, frames)
-                        : clamp(a_instanceFrame, 0.0, frames - 1.0);
-
-                int   f0 = int(floor(f));
-                float t  = f - float(f0);
-                int   f1 = f0 + 1;
-                if (f1 >= int(frames)) {
-                    f1 = (u_loop > 0.5) ? 0 : f0;
-                }
-
-                // Attachments must switch instantly: an interval that ends at a
-                // state change holds the earlier frame instead of interpolating
-                // placed ↔ collapsed. Other intervals interpolate normally, so an
-                // attached object follows a moving slot smoothly.
-                if (isStepVertex(gl_VertexID) && frameIsStep(f1)) {
-                    t = 0.0;
-                }
-
-                // ---- 3-influence linear blend skinning of the bind-pose position -------
-                vec2 p = a_position.xy;
-                vec2 skinned =
-                      skin(int(a_boneIds.x + 0.5), a_weights.x, p, f0, f1, t)
-                    + skin(int(a_boneIds.y + 0.5), a_weights.y, p, f0, f1, t)
-                    + skin(int(a_boneIds.z + 0.5), a_weights.z, p, f0, f1, t);
-
-                // ---- per-instance transform: scale -> rotate -> translate --------------
-                float s = sin(a_instanceRot);
-                float c = cos(a_instanceRot);
-                vec2 q = skinned * a_instanceScale;
-                q = vec2(q.x * c - q.y * s, q.x * s + q.y * c) + a_instancePos;
-
-                // ---- colour: per-frame strip (blended) or the static bind-pose colour --------
-                vec4 baseColor = a_color;
-                if (u_hasFrameColors > 0.5) {
-                    // gl_VertexID is the expanded vertex index (no index buffer is bound).
-                    baseColor = mix(frameColor(f0, gl_VertexID), frameColor(f1, gl_VertexID), t);
-                }
-                // A textured mesh is drawn with the texture instead of the Gouraud colours; the
-                // per-instance tint stays, so tinting/alpha fading still works.
-                v_color = u_hasTexture > 0.5 ? a_instanceTint : baseColor * a_instanceTint;
-                v_uv = a_texcoord0;
-
-                // z is draw order only: never skinned, never scaled.
-                gl_Position = u_projTrans * vec4(q, a_position.z, 1.0);
-            }
-            """;
-
-    // -----------------------------------------------------------------------
-    // Complete fragment shader body
-    // -----------------------------------------------------------------------
-
-    static final String FRAGMENT_BODY = """
-            in vec4 v_color;
-            in vec2 v_uv;
-
-            __TEXTURE_UNIFORM__
-            uniform float u_hasTexture;  // 1.0 = sample u_texture instead of v_color
-
-            uniform vec4  u_overrideColor;
-            uniform float u_useOverride;
-
-            out vec4 fragColor;
-
-            void main() {
-                vec4 base = v_color;
-                if (u_hasTexture > 0.5) {
-                    vec4 texel = texture(u_texture, v_uv);
-                    // Fully transparent texels are the atlas background: drop them instead of
-                    // blending (keeps the tint and the override colour untouched).
-                    if (texel.a <= 0.0039) discard;
-                    // v_color carries the per-instance tint (RGB = 1 unless tinted).
-                    base = vec4(texel.rgb, texel.a) * v_color;
-                }
-                fragColor = mix(base, u_overrideColor, u_useOverride);
-            }
-            """;
+    /**
+     * Sampler declaration for one texture slot. GLSL ES requires {@code highp} on every sampler a
+     * stage fetches from; desktop GLSL 150 rejects the qualifier, so it is the dialect that differs
+     * (never the body).
+     */
+    private static String sampler(boolean esProfile, String name, String comment) {
+        return "uniform " + (esProfile ? "highp " : "") + "sampler2D " + name + ";  // " + comment
+            + "\n";
+    }
 
     // -----------------------------------------------------------------------
     // Assembly
@@ -313,39 +266,32 @@ public final class VatShaders {
             || type == Application.ApplicationType.WebGL;
     }
 
-    /** Complete vertex shader source for the given dialect. */
+    /**
+     * Complete vertex shader source for the given dialect: the dialect header, the shared body from
+     * {@link #VERTEX_RESOURCE}, and the four sampler declarations that body reserves as tokens.
+     */
     public static String vertexShaderSource(boolean esProfile) {
-        String header = esProfile
-            ? "#version 300 es\n#ifdef GL_ES\nprecision highp float;\n#endif\n"
-            : "#version 150\n";
-        String bonesUniform = esProfile
-            ? "uniform highp sampler2D u_bones;  // baked bone matrices (RGBA32F)\n"
-            : "uniform sampler2D u_bones;        // baked bone matrices (RGBA32F)\n";
-        String colorsUniform = esProfile
-            ? "uniform highp sampler2D u_frameColors;  // per-frame vertex colours (RGBA8)\n"
-            : "uniform sampler2D u_frameColors;        // per-frame vertex colours (RGBA8)\n";
-        String stepUniform = esProfile
-            ? "uniform highp sampler2D u_step;  // per-vertex attachment step mask (RGBA8)\n"
-            : "uniform sampler2D u_step;        // per-vertex attachment step mask (RGBA8)\n";
-        String stepFramesUniform = esProfile
-            ? "uniform highp sampler2D u_stepFrames;  // per-frame attachment step flags (RGBA8)\n"
-            : "uniform sampler2D u_stepFrames;        // per-frame attachment step flags (RGBA8)\n";
-        return header + VERTEX_BODY
-            .replace("__BONES_UNIFORM__", bonesUniform)
-            .replace("__FRAME_COLORS_UNIFORM__", colorsUniform)
-            .replace("__STEP_UNIFORM__", stepUniform)
-            .replace("__STEP_FRAMES_UNIFORM__", stepFramesUniform);
+        return resolved(header(esProfile, true) + Source.VERTEX
+            .replace("__BONES_UNIFORM__",
+                sampler(esProfile, UNIFORM_BONES, "baked bone matrices (RGBA32F)"))
+            .replace("__FRAME_COLORS_UNIFORM__",
+                sampler(esProfile, UNIFORM_FRAME_COLORS, "per-frame vertex colours (RGBA8)"))
+            .replace("__STEP_UNIFORM__",
+                sampler(esProfile, UNIFORM_STEP, "per-vertex attachment step mask (RGBA8)"))
+            .replace("__STEP_FRAMES_UNIFORM__",
+                sampler(esProfile, UNIFORM_STEP_FRAMES, "per-frame attachment step flags (RGBA8)")));
     }
 
-    /** Complete fragment shader source for the given dialect. */
+    /**
+     * Complete fragment shader source for the given dialect: the dialect header, the shared body
+     * from {@link #FRAGMENT_RESOURCE} and its model texture sampler declaration.
+     */
     public static String fragmentShaderSource(boolean esProfile) {
-        String header = esProfile
-            ? "#version 300 es\n#ifdef GL_ES\nprecision mediump float;\n#endif\n"
-            : "#version 150\n";
-        String textureUniform = esProfile
-            ? "uniform highp sampler2D u_texture;  // model texture (RGBA8)\n"
-            : "uniform sampler2D u_texture;        // model texture (RGBA8)\n";
-        return header + FRAGMENT_BODY.replace("__TEXTURE_UNIFORM__", textureUniform);
+        return resolved(header(esProfile, false) + Source.FRAGMENT
+            .replace("__TEXTURE_UNIFORM__",
+                sampler(esProfile, UNIFORM_TEXTURE, "model texture (RGBA8)"))
+            .replace("__PATTERN_UNIFORM__",
+                sampler(esProfile, UNIFORM_PATTERN_TEXTURE, "tiled surface pattern (RGBA8)")));
     }
 
     /**
@@ -366,3 +312,4 @@ public final class VatShaders {
         return program;
     }
 }
+

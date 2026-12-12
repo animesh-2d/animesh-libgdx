@@ -53,6 +53,42 @@ Exports **without** a bone table are baked from their poses with `VatPoseBaker` 
 exports pass the picture to the batch:
 `new VatInstancedMesh(mesh, animation, maxInstances, texture)`.
 
+Optional diagnostic: the shader can paint a procedural **rest-pose body mask** over every instance,
+which is how team markings are evaluated before any of them exist (the player cycles it with **T**).
+It is off by default and free when off:
+
+```java
+batch.setDebugPattern(VatShaders.PATTERN_OWNED);   // 0 = off, 1 = neutral, 2 = owned (team gold)
+```
+
+### Surface patterns (team markings)
+
+A mesh may carry an **authored** pattern channel: a per-vertex coverage mask in the mesh plus a
+tiled texture projected from the rest pose. It is data, not a shader trick, so a marking bends with
+the limb and can be recoloured per faction without re-baking:
+
+```java
+// meshData comes from a bake whose VatMeshData.hasPatterns() is true (the editor painted coverage)
+batch.setPatternTexture(myTile);                        // TextureWrap.Repeat, caller-owned
+batch.setPatternProjection(centreX, centreY, dirX, dirY, spacing);  // = the editor's Pattern bone
+batch.setPatternColor(0.9f, 0.2f, 0.2f);                // team colour (default white)
+batch.setPatternStrength(0.85f);                        // 0 hides it, 1 is full paint
+
+boolean active = batch.hasPattern();                    // tile set AND the mesh has coverage
+```
+
+* The coverage is `VatMeshData.patternWeights()` — one `0..1` value per expanded vertex, uploaded as
+  its **own** static VBO (`a_pattern`). A mesh without it keeps the exact old vertex layout, so old
+  `.vat` files and unpainted meshes are unchanged; an `a_pattern` of 0 stays invisible even with a
+  tile bound, which is what lets one tile serve a whole faction.
+* The tile is projected in **rest-pose space** with `spacing` mesh units per repeat; the shader relies
+  on `TextureWrap.Repeat` (never `fract()`), so a mesh authored in metres and one in millimetres work
+  with the same call. Everything is a uniform: no re-bake, no upload.
+* `setDebugPattern(...)` above is the *procedural* diagnostic for art direction — independent of this
+  channel, and it stays dormant when the mesh has no coverage.
+* Authoring side and the JSON field names: the editor's `export/README.md` (JSON **version 9**:
+  `"patternCoverage"`, `"patternSpacing"`, `"patternStrength"` plus the `PATTERN` bone).
+
 ### CPU pose blending (crossfading animations)
 
 For small numbers of units the CPU pose blender plays several poses of one mesh in a single draw
@@ -100,6 +136,10 @@ Never create these objects inside `render()`: bake and upload once, then only ca
 | `com.jb.rts.mesh` | `MetricUnit` — the export's `measurement` unit (mm/cm/m/km ⇄ metres) |
 | `com.jb.rts.mesh.blend` | export loading (`MeshExportLoader`, `SkinExportParser`), the model (`MeshExport`, `BlendableMesh`, `ColorPalette`, `MeshSkin`, `MeshSkinClip`), the classic CPU pose blenders (`MeshBlender`, `MeshBlenderGroup`, `InstancedMeshBlenderGroup`) and animation control (`MeshAnimationClip`, `MeshBlendAnimator`, `UnitEntityBehaviour`) |
 | `com.jb.rts.mesh.vat` | the GPU pipeline: `VatFormat`, `VatMeshData`, `VatAnimationData`, `VatSkinBaker`, `VatPoseBaker`, `VatVertexOffsetBaker`, `VatAnimationBlender`, `VatInstancedMesh`, `VatFile` (+ the textures `VatBoneTexture`, `VatFrameColorTexture`, `VatStepTexture`, `VatFrameStepTexture`) |
+
+The GLSL is **not** a Java string: it lives in `src/main/resources/com/jb/rts/mesh/vat/vat.vert`
+and `vat.frag`, packaged inside the jar. `VatShaders` only prepends the dialect header and fills the
+sampler placeholders — see [§4 of the VAT guide](docs/VAT_INSTANCING.md#4-vertex-shader-vatshaders).
 
 ## Build & publish
 

@@ -24,6 +24,7 @@ import com.jb.rts.mesh.vat.VatAnimationData;
 import com.jb.rts.mesh.vat.VatInstancedMesh;
 import com.jb.rts.mesh.vat.VatMeshData;
 import com.jb.rts.mesh.vat.VatPoseBaker;
+import com.jb.rts.mesh.vat.VatShaders;
 import com.jb.rts.player.AnimationBlend;
 import com.jb.rts.player.AssetChooser;
 import com.jb.rts.player.ExportSelection;
@@ -339,6 +340,13 @@ public class MeshPlayer extends PlayerScreen {
      * Zoom multiplier (1 = no zoom).
      */
     private float cameraZoom = 1f;
+
+    /**
+     * Diagnostic body-mask mode handed to every VAT batch every frame (see
+     * {@link VatInstancedMesh#setDebugPattern(int)}), cycled with the <b>T</b> key. Off by
+     * default; it is a preview of a team marking before the real one exists.
+     */
+    private int debugPattern = VatShaders.PATTERN_OFF;
     /**
      * Pan offset in world coordinates (added to the camera's target position) and the left-drag
      * gesture that moves it — shared by {@link #updateCamera()} and {@link MeshPlayerInput}.
@@ -858,6 +866,9 @@ public class MeshPlayer extends PlayerScreen {
         float frame = frameIndex(group.animation(), time);
 
         // ---- Fill the instance buffer ---- then ONE draw call for all of them
+        // The diagnostic body mask is re-applied every frame: a crossfade swaps in a freshly built
+        // batch (which starts at PATTERN_OFF), and an unchanged mode costs an int comparison.
+        group.setDebugPattern(debugPattern);
         group.begin();
         for (int i = 0; i < instances.size(); i++) {
             group.add(instances.x(i), instances.y(i), frame, 0f, instances.scale(i));
@@ -1035,9 +1046,17 @@ public class MeshPlayer extends PlayerScreen {
         hud.stats(drawnObjectCount + (drawnObjectCount == 1 ? " object" : " objects"));
         hud.info(Gdx.graphics.getFramesPerSecond() + " fps");
 
-        // Zoom indicator (top-right corner) — only while the camera is actually zoomed.
-        hud.corner(Math.abs(cameraZoom - 1f) > 0.01f
-                ? String.format("x%.1f", cameraZoom) : null);
+        // Zoom indicator (top-right corner) — only while the camera is actually zoomed, combined
+        // with the diagnostic body-mask state (T) so an active overlay is never mistaken for the
+        // mesh's real colours.
+        String zoom = Math.abs(cameraZoom - 1f) > 0.01f
+                ? String.format("x%.1f", cameraZoom) : null;
+        String pattern = debugPatternLabel();
+        if (pattern != null) {
+            pattern = "mask: " + pattern;
+            zoom = zoom == null ? pattern : zoom + "  " + pattern;
+        }
+        hud.corner(zoom);
 
         hud.draw(batch, font, viewW, viewH);
     }
@@ -1079,6 +1098,32 @@ public class MeshPlayer extends PlayerScreen {
     private void prevAnim() {
         selectAnimation(anims.isEmpty() ? 0
             : (currentAnim - 1 + anims.size()) % anims.size());
+    }
+
+    /**
+     * Cycles the VAT shader's diagnostic body mask: off → neutral → owned → off (<b>T</b> key).
+     *
+     * <p>It is a look-test aid, not part of an export: the veins are derived from the bind pose, so
+     * watching them while an animation plays shows whether a marking really follows the skin, and
+     * the fwidth-based anti-aliasing shows whether it survives the fully zoomed-out instance grid.
+     * </p>
+     */
+    private void cycleDebugPattern() {
+        debugPattern = (debugPattern + 1) % (VatShaders.PATTERN_OWNED + 1);
+        String label = debugPatternLabel();
+        if (label == null) label = "off";
+        Gdx.app.log("MeshPlayer", "diagnostic body mask: " + label);
+        if (controls != null) controls.setStatus("Body mask: " + label);
+    }
+
+    /**
+     * Human-readable name of {@link #debugPattern}, or {@code null} while the mask is off (the HUD
+     * then stays silent).
+     */
+    private String debugPatternLabel() {
+        if (debugPattern == VatShaders.PATTERN_NEUTRAL) return "neutral";
+        if (debugPattern == VatShaders.PATTERN_OWNED) return "owned";
+        return null;
     }
 
     // -----------------------------------------------------------------------
@@ -1287,6 +1332,9 @@ public class MeshPlayer extends PlayerScreen {
                     return true;
                 case Input.Keys.I:
                     if (controls != null) controls.focusInstanceCount();
+                    return true;
+                case Input.Keys.T:
+                    cycleDebugPattern();
                     return true;
                 default:
                     return false;

@@ -43,6 +43,54 @@ class VatShadersTest {
     }
 
     @Test
+    void shaderProjectsThePatternTileThroughTheCoverageChannel() {
+        for (boolean es : new boolean[]{false, true}) {
+            String label = es ? "ES" : "desktop";
+            String vertex = VatShaders.vertexShaderSource(es);
+            String fragment = VatShaders.fragmentShaderSource(es);
+
+            assertTrue(vertex.contains(VatShaders.ATTR_PATTERN),
+                label + ": the coverage attribute is missing");
+            assertTrue(vertex.contains("out float v_pattern;"),
+                label + ": the coverage varying must reach the fragment stage");
+            assertTrue(vertex.contains("v_pattern  = a_pattern;")
+                    || vertex.contains("v_pattern = a_pattern;"),
+                label + ": the coverage must be forwarded unmodified");
+            // The tile must be projected from the REST pose: v_localPos is captured before
+            // skinning, so a marking bends with the limb.
+            assertTrue(vertex.contains("v_localPos = a_position.xy;"),
+                label + ": the rest-pose position must be captured before skinning");
+            assertTrue(fragment.contains("in float v_pattern;"),
+                label + ": the fragment stage needs the coverage varying");
+            assertTrue(fragment.contains("v_localPos"),
+                label + ": the tile projection must use the rest-pose position");
+
+            String[] uniforms = {
+                VatShaders.UNIFORM_HAS_PATTERN_TEXTURE, VatShaders.UNIFORM_PATTERN_ORIGIN,
+                VatShaders.UNIFORM_PATTERN_DIR, VatShaders.UNIFORM_PATTERN_SPACING,
+                VatShaders.UNIFORM_PATTERN_COLOR, VatShaders.UNIFORM_PATTERN_STRENGTH
+            };
+            for (String uniform : uniforms) {
+                assertTrue(fragment.contains(uniform),
+                    label + ": the pattern uniform '" + uniform + "' is missing");
+            }
+            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_TEXTURE),
+                label + ": the pattern sampler is missing");
+            assertFalse(fragment.contains("__PATTERN_UNIFORM__"),
+                label + ": template placeholder must be replaced");
+            if (es) {
+                assertTrue(fragment.contains(
+                        "uniform highp sampler2D " + VatShaders.UNIFORM_PATTERN_TEXTURE),
+                    "ES needs an explicit sampler precision");
+            }
+            // GL_REPEAT is what makes the projection seamless, so the tile coordinate must not
+            // be clamped or wrapped in the shader.
+            assertFalse(fragment.contains("fract("),
+                label + ": the tile coordinate must rely on the texture wrap, not fract()");
+        }
+    }
+
+    @Test
     void fragmentSourceDeclaresItsOwnOutput() {
         for (boolean es : new boolean[]{false, true}) {
             String fragment = VatShaders.fragmentShaderSource(es);
@@ -168,4 +216,118 @@ class VatShadersTest {
             }
         }
     }
+
+    @Test
+    void shaderForwardsTheRestPosePositionForTheDiagnosticMask() {
+        for (boolean es : new boolean[]{false, true}) {
+            String label = es ? "ES" : "desktop";
+            String vertex = VatShaders.vertexShaderSource(es);
+            String fragment = VatShaders.fragmentShaderSource(es);
+
+            assertTrue(vertex.contains("out vec2 v_localPos;"),
+                label + ": the rest-pose varying is missing");
+            assertTrue(vertex.contains("v_localPos = a_position.xy;"),
+                label + ": the varying must carry the bind-pose position");
+            // Captured BEFORE the skinning block: otherwise the mask would slide over the mesh.
+            assertTrue(vertex.indexOf("v_localPos = a_position.xy;")
+                    < vertex.indexOf("vec2 skinned ="),
+                label + ": v_localPos must be captured before the skinning");
+            assertTrue(fragment.contains("in vec2 v_localPos;"),
+                label + ": the fragment stage needs the rest-pose varying");
+
+            for (String uniform : new String[]{
+                VatShaders.UNIFORM_DEBUG_PATTERN, VatShaders.UNIFORM_DEBUG_COLOR,
+                VatShaders.UNIFORM_LOCAL_MIN, VatShaders.UNIFORM_LOCAL_SIZE}) {
+                assertTrue(fragment.contains(uniform), label + ": missing uniform '" + uniform + "'");
+            }
+            assertTrue(fragment.contains("fwidth("),
+                label + ": the veins must be anti-aliased or they shimmer when zoomed out");
+            // PATTERN_OFF skips the whole mask block, so the normal path is unchanged.
+            assertTrue(fragment.contains("if (u_debugPattern > 0.5)"),
+                label + ": the mask must be skippable");
+            assertTrue(fragment.contains("u_debugColor * 1.25"),
+                label + ": the owned preview paints the boosted team colour");
+            assertFalse(fragment.contains("gl_FragColor"));
+        }
+    }
+
+    /**
+     * The GLSL now lives in {@code src/main/resources/.../vat.vert} and {@code vat.frag}. This
+     * guards the two ways that split can fail silently: a resource that is not on the class path
+     * (a packaging/filtering mistake — {@link VatShaders#vertexShaderSource(boolean)} throws) and a
+     * placeholder in the body that the assembly no longer fills (invalid GLSL, and the compiler
+     * error would point at a token instead of the mistake).
+     */
+    @Test
+    void shaderBodiesArePackagedAndFullyAssembled() {
+        String vertexBody = resource(VatShaders.VERTEX_RESOURCE);
+        String fragmentBody = resource(VatShaders.FRAGMENT_RESOURCE);
+        assertTrue(vertexBody.contains("void main()"), "vat.vert lost its main()");
+        assertTrue(fragmentBody.contains("void main()"), "vat.frag lost its main()");
+        assertFalse(vertexBody.stripLeading().startsWith("#version"),
+            "the bodies are dialect free: VatShaders owns the #version line");
+
+        for (boolean es : new boolean[]{false, true}) {
+            String label = es ? "ES" : "desktop";
+            String vertex = VatShaders.vertexShaderSource(es);
+            String fragment = VatShaders.fragmentShaderSource(es);
+            assertTrue(vertex.startsWith(es ? "#version 300 es" : "#version 150"),
+                label + ": the header must come first");
+            assertTrue(!vertex.contains("\r") && !fragment.contains("\r"),
+                label + ": the bodies must be normalised to LF line endings");
+            for (String source : new String[]{vertex, fragment}) {
+                assertFalse(source.matches("(?s).*__[A-Z][A-Z0-9_]*__.*"),
+                    label + ": an unreplaced placeholder would not compile");
+            }
+        }
+    }
+
+    /**
+     * Every sampler the stages fetch from is declared exactly once. A repeated placeholder name in
+     * a comment (the substitution is textual) or a lost slot would otherwise inject a duplicate or
+     * missing declaration, which only the GL compiler would notice.
+     */
+    @Test
+    void everySamplerIsDeclaredExactlyOnce() {
+        for (boolean es : new boolean[]{false, true}) {
+            String label = es ? "ES" : "desktop";
+            String vertex = VatShaders.vertexShaderSource(es);
+            String fragment = VatShaders.fragmentShaderSource(es);
+            String[] vertexSamplers = {
+                VatShaders.UNIFORM_BONES, VatShaders.UNIFORM_FRAME_COLORS,
+                VatShaders.UNIFORM_STEP, VatShaders.UNIFORM_STEP_FRAMES
+            };
+            for (String sampler : vertexSamplers) {
+                assertTrue(count(vertex, "sampler2D " + sampler + ";") == 1,
+                    label + ": '" + sampler + "' must be declared once in the vertex stage");
+                assertTrue(count(fragment, "sampler2D " + sampler + ";") == 0,
+                    label + ": the fragment stage must not redeclare '" + sampler + "'");
+            }
+            assertTrue(count(fragment, "sampler2D " + VatShaders.UNIFORM_TEXTURE + ";") == 1,
+                label + ": the model texture must be declared once in the fragment stage");
+            assertTrue(count(vertex, "sampler2D " + VatShaders.UNIFORM_TEXTURE + ";") == 0,
+                label + ": the vertex stage must not declare the model texture");
+        }
+    }
+
+    /** Reads one of the packaged shader resources the way {@code VatShaders} does. */
+    private static String resource(String name) {
+        try (java.io.InputStream in = VatShaders.class.getClassLoader().getResourceAsStream(name)) {
+            assertTrue(in != null, "shader resource '" + name + "' is not on the test class path");
+            return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            throw new AssertionError("cannot read shader resource '" + name + "'", e);
+        }
+    }
+
+    /** Occurrences of {@code needle} in {@code haystack}. */
+    private static int count(String haystack, String needle) {
+        int found = 0;
+        for (int at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
+            found++;
+        }
+        return found;
+    }
+
+
 }

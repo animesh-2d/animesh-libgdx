@@ -14,6 +14,7 @@ import com.jb.rts.mesh.vat.VatFile;
 import com.jb.rts.mesh.vat.VatFormat;
 import com.jb.rts.mesh.vat.VatInstancedMesh;
 import com.jb.rts.mesh.vat.VatMeshData;
+import com.jb.rts.mesh.vat.VatShaders;
 
 /**
  * Self-contained demo / smoke test for the VAT instancing pipeline.
@@ -40,6 +41,8 @@ import com.jb.rts.mesh.vat.VatMeshData;
  *   <li>{@code vat.debug} — log the VAO attribute state at startup</li>
  *   <li>{@code vat.single} — render one huge instance instead of the field (pipeline smoke test)</li>
  *   <li>{@code vat.benchmark} — disable vsync / frame cap (used by the launcher)</li>
+ *   <li>{@code vat.pattern} — diagnostic body mask: {@code 0} off (default), {@code 1} neutral,
+ *       {@code 2} owned (team colour); useful to judge zoom-out readability at 5×5 px</li>
  * </ul>
  */
 public class VatDemoApplication extends ApplicationAdapter {
@@ -73,6 +76,8 @@ public class VatDemoApplication extends ApplicationAdapter {
     private int framesSinceStats;
     private boolean coverageChecked;
     private final float autoExitSeconds;
+    /** Diagnostic body mask of the shader, from {@code -Dvat.pattern}. */
+    private final int patternMode;
 
     public VatDemoApplication() {
         this(instanceCount());
@@ -82,6 +87,7 @@ public class VatDemoApplication extends ApplicationAdapter {
     public VatDemoApplication(int instanceCount) {
         this.instanceCount = Math.max(1, instanceCount);
         this.autoExitSeconds = Float.parseFloat(System.getProperty("vat.autoexit", "0"));
+        this.patternMode = patternMode();
     }
 
     private static int instanceCount() {
@@ -92,6 +98,22 @@ public class VatDemoApplication extends ApplicationAdapter {
         } catch (NumberFormatException e) {
             return DEFAULT_INSTANCES;
         }
+    }
+
+    /**
+     * Diagnostic body-mask mode from {@code -Dvat.pattern}: {@link VatShaders#PATTERN_OFF} when the
+     * property is missing, blank or not one of the three documented values.
+     */
+    private static int patternMode() {
+        String raw = System.getProperty("vat.pattern");
+        if (raw == null || raw.isBlank()) return VatShaders.PATTERN_OFF;
+        try {
+            int mode = Integer.parseInt(raw.trim());
+            if (mode >= VatShaders.PATTERN_OFF && mode <= VatShaders.PATTERN_OWNED) return mode;
+        } catch (NumberFormatException ignored) {
+            // Unknown value: fall through to the default instead of failing the demo.
+        }
+        return VatShaders.PATTERN_OFF;
     }
 
     @Override
@@ -117,6 +139,7 @@ public class VatDemoApplication extends ApplicationAdapter {
         }
         bounds = meshBounds(meshData);
         batch = new VatInstancedMesh(meshData, animation, instanceCount);
+        batch.setDebugPattern(patternMode);
 
         hudBatch = new SpriteBatch();
         font = new BitmapFont();
@@ -202,8 +225,10 @@ public class VatDemoApplication extends ApplicationAdapter {
         hudBatch.begin();
         font.setColor(Color.WHITE);
         font.draw(hudBatch, String.format(
-            "%d instances - 1 draw call - %d fps - frame %.1f/%d",
-            instanceCount, Gdx.graphics.getFramesPerSecond(), baseFrame, animation.frameCount()),
+            "%d instances - 1 draw call - %d fps - frame %.1f/%d%s",
+            instanceCount, Gdx.graphics.getFramesPerSecond(), baseFrame, animation.frameCount(),
+            patternMode == VatShaders.PATTERN_OFF ? ""
+                : " - mask " + (patternMode == VatShaders.PATTERN_NEUTRAL ? "neutral" : "owned")),
             16, Gdx.graphics.getHeight() - 16);
         hudBatch.end();
 

@@ -36,10 +36,24 @@ import java.util.List;
  *   ...   ...  float  colors           vertexCount*4 (RGBA 0..1)
  *   ...   ...  int    boneIds          vertexCount*influences
  *   ...   ...  float  weights          vertexCount*influences (normalized)
+ *   ...   ...  [pattern]               optional, see below
  * </pre>
  *
  * <p>All scalars are big-endian (written with {@link DataOutputStream}). The matrix block is the
  * exact array that is uploaded to the GPU — no conversion happens at load time.
+ *
+ * <h3>Optional pattern coverage section</h3>
+ * A mesh painted in the editor appends one <b>trailing</b> section after the payload (after every
+ * clip in the multi-clip container):
+ * <pre>
+ *  int    marker   {@link VatFormat#PATTERN_MARKER}  ('P','A','T','1')
+ *  int    count    must equal the header's vertexCount
+ *  float  coverage count entries, {@code 0..1} per expanded vertex ({@code a_pattern})
+ * </pre>
+ * The section is purely additive: an unpainted mesh writes nothing (so its file is byte-identical to
+ * a pre-pattern bake) and an older reader stops after the payload and ignores it. Readers of this
+ * build detect the marker and skip any trailing bytes they do not know, which leaves room for later
+ * sections without another version bump.
  *
  * <h3>Attachment switches need no mask block</h3>
  * The container stores no per-frame step mask and it does not need one: the mesheditor marks an
@@ -111,6 +125,7 @@ public final class VatFile {
             for (float v : mesh.colors()) out.writeFloat(v);
             for (int v : mesh.boneIds()) out.writeInt(v);
             for (float v : mesh.weights()) out.writeFloat(v);
+            writePatternSection(out, mesh);
             out.flush();
         } catch (IOException e) {
             throw new GdxRuntimeException(
@@ -177,6 +192,8 @@ public final class VatFile {
                 for (float t : times) out.writeFloat(t);
                 for (float v : animation.boneMatrices()) out.writeFloat(v);
             }
+            // After every clip, so a reader that stops early (an older build) is unaffected.
+            writePatternSection(out, mesh);
             out.flush();
         } catch (IOException e) {
             throw new GdxRuntimeException(
@@ -278,7 +295,8 @@ public final class VatFile {
             for (int i = 0; i < boneIds.length; i++) boneIds[i] = in.readInt();
             float[] weights = readFloats(in, vertexCount * influences);
 
-            VatMeshData mesh = new VatMeshData(positions, colors, boneIds, weights, null, boneNames);
+            VatMeshData mesh = new VatMeshData(positions, colors, boneIds, weights, null, boneNames,
+                null, null, null, readPatternSection(in, vertexCount, sourceName));
             VatAnimationData animation = new VatAnimationData(
                 animationName, boneCount, frameCount, fps,
                 (flags & VatFormat.FLAG_LOOPING) != 0, frameTimes, matrices);
@@ -329,7 +347,6 @@ public final class VatFile {
             int[] boneIds = new int[vertexCount * influences];
             for (int i = 0; i < boneIds.length; i++) boneIds[i] = in.readInt();
             float[] weights = readFloats(in, vertexCount * influences);
-            VatMeshData mesh = new VatMeshData(positions, colors, boneIds, weights, null, boneNames);
 
             List<VatAnimationData> animations = new ArrayList<>(clipCount);
             for (int c = 0; c < clipCount; c++) {
@@ -351,6 +368,9 @@ public final class VatFile {
                 animations.add(new VatAnimationData(name, boneCount, frameCount, fps,
                     (flags & VatFormat.FLAG_LOOPING) != 0, times, matrices));
             }
+            // The optional pattern section sits after every clip, so it is read last.
+            VatMeshData mesh = new VatMeshData(positions, colors, boneIds, weights, null, boneNames,
+                null, null, null, readPatternSection(in, vertexCount, sourceName));
             return new FileContent(mesh, animations);
         } catch (IOException e) {
             throw new GdxRuntimeException("Failed to read VAT container " + sourceName + ".", e);
@@ -395,6 +415,47 @@ public final class VatFile {
         byte[] raw = new byte[metaBytes];
         in.readFully(raw);
         return new String(raw, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Appends the optional pattern section when the mesh carries coverage.
+     *
+     * <p>Nothing is written for an unpainted mesh, which is what keeps a pattern-free bake
+     * byte-identical to the pre-pattern format.
+     */
+    private static void writePatternSection(DataOutputStream out, VatMeshData mesh)
+            throws IOException {
+        if (!mesh.hasPatterns()) return;
+        out.writeInt(VatFormat.PATTERN_MARKER);
+        out.writeInt(mesh.vertexCount());
+        for (float v : mesh.patternWeights()) out.writeFloat(v);
+    }
+
+    /**
+     * Reads the trailing pattern section if the buffer still has one, else returns {@code null}
+     * (= no pattern, the neutral state every pre-pattern file loads as).
+     *
+     * <p>Design notes:
+     * <ul>
+     *   <li>Readers stop after the known payload, so a file without the section simply has no bytes
+     *       left — that is the whole "absent" check.</li>
+     *   <li>A trailing block with a <b>different</b> marker is a section from a newer writer: it is
+     *       ignored instead of failing, so the file stays readable after a future addition.</li>
+     *   <li>A count that disagrees with the header is corruption: the coverage would paint the wrong
+     *       vertices, so it fails loudly.</li>
+     * </ul>
+     */
+    private static float[] readPatternSection(DataInputStream in, int vertexCount,
+                                              String sourceName) throws IOException {
+        if (in.available() < 8) return null;
+        int marker = in.readInt();
+        if (marker != VatFormat.PATTERN_MARKER) return null;
+        int count = in.readInt();
+        if (count != vertexCount) {
+            throw new GdxRuntimeException("VAT " + sourceName + " declares " + count
+                + " pattern values for " + vertexCount + " vertices.");
+        }
+        return readFloats(in, count);
     }
 
     private static float[] readFloats(DataInputStream in, int count) throws IOException {

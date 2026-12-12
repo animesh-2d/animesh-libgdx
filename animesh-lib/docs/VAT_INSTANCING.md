@@ -249,10 +249,109 @@ colours when it is missing, and logs one line per loaded texture. Reference arte
 > `.vat` files do not carry UVs (the container has no block for them), so a texture cannot be
 > restored from a baked file yet. Use the JSON export for textured meshes.
 
+## 3d. Diagnostic rest-pose body mask (optional, off by default)
+
+An **evaluation aid**, not a gameplay feature: it paints procedural glowing veins onto the
+**rest pose** so team markings can be judged long before real ones are authored. It never runs
+unless a mode is set, and it does not touch the animation pipeline.
+
+```java
+batch.setDebugPattern(VatShaders.PATTERN_OWNED);   // 0 = off (default), 1 = neutral, 2 = owned
+int mode = batch.debugPattern();
+```
+
+| mode | effect |
+|------|--------|
+| `PATTERN_OFF` (0) | drawn unchanged; the fragment shader costs one uniform comparison |
+| `PATTERN_NEUTRAL` (1) | where the mask is 1 the colour becomes `base × 0.55` — the dormant/unowned look |
+| `PATTERN_OWNED` (2) | where the mask is 1 the colour becomes `u_debugColor × 1.25` (default solar gold `#FFB830`) |
+
+How it works:
+
+- The vertex shader captures `v_localPos = a_position.xy` **before** the skinning block, so the
+  pattern rides along with every limb instead of sliding over the mesh like a screen-space overlay.
+- The fragment shader normalises it with the mesh's bind-pose bounds — `u_localMin` /
+  `u_localSize`, computed once in the `VatInstancedMesh` constructor from
+  `meshData.positions()` — so the same constants fit a mesh authored in metres (the reference dino
+  is ~6.6 × 6.7 units) and one authored in millimetres.
+- The veins are `sin(uv.y·24 + uv.x·16)` inside an ellipse over the torso, anti-aliased with
+  `fwidth`: as an instance shrinks to a few pixels the derivative grows and the thin lines merge
+  into a smooth glowing core instead of shimmering. That zoom-out readability (5 × 5 px) is what
+  the diagnostic exists to check.
+- `PATTERN_OFF` short-circuits the whole block (`if (u_debugPattern > 0.5)`), so the normal path
+  keeps its exact colour.
+
+The mode is uploaded by `shader.bind()` **and** by `setDebugPattern`, because a crossfaded batch
+rebuilds its program at `PATTERN_OFF` — call it once per frame; an unchanged mode is a single int
+compare. Anything outside the three constants throws `IllegalArgumentException`.
+
+Viewer: **T** cycles off → neutral → owned and logs the new state; the top-right corner shows
+`mask: neutral` / `mask: owned` so an overlay is never mistaken for the mesh's real colours.
+Headless: `./gradlew :player:runVatDemo -Pvat.pattern=2` (the demo HUD repeats the mode).
+
+Guarded by `VatDiagnosticPatternGlTest` (opt-in, `-Panimesh.gl=true`): it draws a quad that fills
+the viewport and reads the frame buffer back to prove OFF is a no-op, neutral only darkens, and
+owned paints the boosted team colour over the *same* mask. `VatShadersTest` checks the GLSL
+contract for both dialects (varying captured before skinning, `fwidth` AA, skippable block).
+
+
+## 3e. Authored surface patterns (coverage channel + projected tile)
+
+The gameplay counterpart of 3d: instead of a procedural mask, the **editor authors** which vertices
+are painted and the runtime projects a tiled texture through that mask.
+
+| Layer | Where it lives |
+|---|---|
+| coverage mask | `VatMeshData.patternWeights()` — one `0..1` float per **expanded** vertex (`a_pattern`, its own static VBO) |
+| tile | a `Texture` with `TextureWrap.Repeat`, bound on texture unit 5 by the caller |
+| projection | `setPatternProjection(x, y, dirX, dirY, spacing)` — rest-pose origin, first tile axis, mesh units per repeat |
+| look | `setPatternColor(r, g, b)` (team colour, default white) and `setPatternStrength(0..1)` (global fade) |
+
+```java
+batch.setPatternTexture(tile);                                   // null = off
+batch.setPatternProjection(boneX, boneY, boneDirX, boneDirY, 50f);
+batch.setPatternColor(team.r, team.g, team.b);
+boolean active = batch.hasPattern();   // tile set AND the mesh carries the channel
+```
+
+- `u_hasPatternTexture` is driven by **texture presence**, so `setPatternTexture(null)` is a complete
+  off switch; the `a_pattern` VBO only exists when the bake had coverage
+  (`VatMeshData.hasPatterns()`), so every older `.vat` file and every unpainted mesh keeps the old
+  vertex layout and draws identically.
+- The tile coordinate is computed in the fragment shader from `v_localPos` (captured **before**
+  skinning), divided by `spacing`: a marking therefore bends with the limb. The shader never calls
+  `fract()` — seamlessness is `TextureWrap.Repeat`'s job, and mip-mapping plus the footprint fade
+  keep it from shimmering when an instance shrinks to a few pixels.
+- One pattern per batch (uniforms, no per-vertex colour): the editor exports a single document-wide
+  `patternSpacing`/`patternStrength` and a `PATTERN` bone whose rest pose is the origin + axis.
+- Authoring, JSON field names (version 9) and the coverage painting panel: the editor repository's
+  `export/README.md` and `model/README.md`.
+
+Guarded by `VatMeshDataPatternTest` (empty/null/mismatched tables, clamping, defensive copy) and the
+`shaderProjectsThePatternTileThroughTheCoverageChannel` case in `VatShadersTest` (attribute, varying,
+rest-pose capture, every uniform, `fract()`-free tile).
+
+
 ## 4. Vertex shader (`VatShaders`)
 
+The GLSL itself lives in two resources **inside the jar** —
+`animesh-lib/src/main/resources/com/jb/rts/mesh/vat/vat.vert` and `vat.frag` — so it is edited with
+syntax highlighting and reviewed as a shader, not as string literals. `VatShaders` is only the
+assembly layer: it reads each body once (`VatShaders.VERTEX_RESOURCE` / `FRAGMENT_RESOURCE`, cached
+in a lazily initialised holder), prepends the dialect header, and fills the `__…_UNIFORM__` lines of
+the body with the dialect's sampler declarations. Both directions of that split fail loudly instead
+of producing a broken shader: a missing resource throws when the first shader is built, and a
+placeholder that survives the substitution throws naming the token (a repeated placeholder name in
+a *comment* counts — the substitution is textual).
+
+Nothing lives in `assets/`: the files are packaged by `processResources`, so any consumer of
+`animesh-lib.jar` gets them without copying anything.
+
 One body, two dialects — `#version 150` on desktop, `#version 300 es` on Android/iOS/WebGL
-(`texelFetch` exists in both):
+(`texelFetch` exists in both). Only the header and the sampler qualifiers differ:
+`precision highp float` + `uniform highp sampler2D …` in the vertex stage (mandatory for texture
+fetches on ES), `precision mediump float` in the fragment stage (it only mixes 8-bit colours).
+What the body does:
 
 1. `a_instanceFrame` → `f0 = floor(f)`, `f1 = f0+1`, `t = fract(f)`; `mod` for looping clips,
    `clamp` otherwise.
@@ -266,6 +365,8 @@ One body, two dialects — `#version 150` on desktop, `#version 300 es` on Andro
 5. Texture (optional, §3c): with `u_hasTexture = 1` the colour above is replaced by
    `a_instanceTint` alone, `v_uv = a_texcoord0` is forwarded, and the fragment shader samples
    `u_texture` and discards fully transparent texels.
+6. `v_localPos = a_position.xy` is forwarded untouched (captured *before* step 2) — only the
+   optional diagnostic body mask (§3d) reads it.
 
 ## 5. Authoring / export (mesheditor)
 

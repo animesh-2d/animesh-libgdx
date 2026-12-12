@@ -37,6 +37,14 @@ import com.jb.rts.mesh.blend.ColorPalette;
  * fragment shader samples the model texture instead of {@code a_color} when the batch was built
  * with one.
  *
+ * <h3>Pattern coverage (optional)</h3>
+ * A mesh whose surface was painted with the editor's pattern system carries one extra
+ * {@code 0..1} value per expanded vertex ({@link #patternWeights()}). It is uploaded as a third
+ * static VBO ({@code a_pattern}) that only exists when the channel is present, so a mesh without
+ * a pattern keeps the exact {@value VatFormat#FLOATS_PER_VERTEX}-float layout. The fragment shader
+ * multiplies the value with a <b>tiled texture projected from the rest pose</b>, which is what
+ * makes a marking bend with the limbs instead of sliding over the screen.
+ *
  * <h3>Palette indexes (optional)</h3>
  * The colours are resolved from the export's {@code ColorPalette} at bake time, but the
  * <b>index</b> of every vertex is kept ({@link #paletteIndices()}). That is what lets a live colour
@@ -60,6 +68,8 @@ public final class VatMeshData {
     private final boolean[] stepVertices; // true = snap the frame (attachment geometry)
     private final float[] uvs;          // 2 per vertex (u, v) or empty: no model texture
     private final int[]   paletteIndices; // 1 palette index per vertex, or empty: not palette-driven
+    /** 1 coverage value per vertex, or empty: the mesh carries no surface pattern. */
+    private final float[] patternWeights;
     private final int vertexCount;
 
     /**
@@ -130,6 +140,33 @@ public final class VatMeshData {
                        int[] boneIds, float[] weights, int[] sourceVertex,
                        String[] boneNames, boolean[] stepVertices, float[] uvs,
                        int[] paletteIndices) {
+        this(positions, colors, boneIds, weights, sourceVertex, boneNames,
+            stepVertices, uvs, paletteIndices, null);
+    }
+
+    /**
+     * Creates mesh data with the optional per-vertex <b>pattern coverage</b> channel.
+     *
+     * <p>{@code patternWeights} holds one {@code 0..1} value per expanded vertex — the
+     * "how much of this corner is painted" mask the fragment shader multiplies with the
+     * projected, tiled pattern texture. {@code 0} is the neutral value and the one an older
+     * export deserialises to: such a mesh draws exactly like one without the channel.
+     *
+     * <p>Like the UV table it is <b>not</b> part of the interleaved layout: it is uploaded as
+     * its own static VBO ({@code a_pattern}, {@link VatFormat#PATTERN_FLOATS_PER_VERTEX} float
+     * per vertex) that only exists when the mesh actually paints a pattern, so every previously
+     * baked mesh keeps its exact vertex footprint. The values are clamped and written into a
+     * private copy, because the caller's array typically belongs to a file loader that hands the
+     * same buffer to several clip builds.
+     *
+     * @param patternWeights {@code vertexCount} coverage values, or {@code null} for "no pattern"
+     * @throws IllegalArgumentException when the table is non-empty but does not describe every
+     *         vertex
+     */
+    public VatMeshData(float[] positions, float[] colors,
+                       int[] boneIds, float[] weights, int[] sourceVertex,
+                       String[] boneNames, boolean[] stepVertices, float[] uvs,
+                       int[] paletteIndices, float[] patternWeights) {
         if (positions == null || colors == null || boneIds == null || weights == null) {
             throw new IllegalArgumentException("VAT mesh arrays must not be null.");
         }
@@ -178,6 +215,14 @@ public final class VatMeshData {
                 "paletteIndices length must be vertexCount = " + count + ", was "
                     + paletteIndices.length);
         }
+        // Pattern coverage is optional as well. A present table must describe every vertex:
+        // a partial one would paint a marking up to an arbitrary corner and stop.
+        if (patternWeights != null && patternWeights.length != 0
+                && patternWeights.length != count) {
+            throw new IllegalArgumentException(
+                "patternWeights length must be vertexCount = " + count + ", was "
+                    + patternWeights.length);
+        }
 
         this.positions = positions;
         this.colors = colors;
@@ -189,6 +234,7 @@ public final class VatMeshData {
         this.uvs = uvs != null ? uvs : new float[0];
         this.paletteIndices = paletteIndices != null
             ? paletteIndices.clone() : new int[0];
+        this.patternWeights = clampCoverage(patternWeights);
         this.vertexCount = count;
 
         validateInfluences();
@@ -288,6 +334,25 @@ public final class VatMeshData {
         return paletteIndices.length == vertexCount && vertexCount > 0;
     }
 
+    /**
+     * Per-vertex <b>pattern coverage</b>: {@value VatFormat#PATTERN_FLOATS_PER_VERTEX} value
+     * ({@code 0..1}) per expanded vertex, or an empty array when the mesh paints no pattern.
+     * Uploaded by {@link VatInstancedMesh} as its own static VBO ({@code a_pattern}). Do not
+     * modify.
+     */
+    public float[] patternWeights() {
+        return patternWeights;
+    }
+
+    /**
+     * True when this mesh carries a pattern-coverage channel. Such a batch uploads the
+     * {@code a_pattern} attribute and the fragment shader projects the batch's pattern texture
+     * onto the rest pose, multiplied by these values.
+     */
+    public boolean hasPatterns() {
+        return patternWeights.length == vertexCount && vertexCount > 0;
+    }
+
     /** Returns the zero-based index of {@code name} in the bone table, or {@code -1}. */
     public int indexOfBone(String name) {
         for (int i = 0; i < boneNames.length; i++) {
@@ -359,6 +424,24 @@ public final class VatMeshData {
     private static int toByte(float v) {
         int i = Math.round(v * 255f);
         return i < 0 ? 0 : (i > 255 ? 255 : i);
+    }
+
+    /**
+     * Sanitizes the pattern-coverage table: copies it (the array usually belongs to a file loader
+     * that hands the same buffer to several clip builds), clamps every value to {@code 0..1} and
+     * maps a non-finite value to {@code 0}. The fragment shader never has to guard against bad
+     * data — a NaN coverage would otherwise smear the marking across the whole mesh.
+     *
+     * @return a fresh clamped copy, or an empty array when there is no channel
+     */
+    private static float[] clampCoverage(float[] src) {
+        if (src == null || src.length == 0) return new float[0];
+        float[] out = new float[src.length];
+        for (int i = 0; i < src.length; i++) {
+            float v = src[i];
+            out[i] = Float.isFinite(v) ? Math.max(0f, Math.min(1f, v)) : 0f;
+        }
+        return out;
     }
 
     // -----------------------------------------------------------------------
