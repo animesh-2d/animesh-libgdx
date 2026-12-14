@@ -56,7 +56,12 @@ public final class VatPatternAssets implements Disposable {
     /** 1x1 transparent flow coordinate: decodes to (0,0), used for unused flow slots. */
     private final Texture neutralFlow;
 
-    /** Packed layer uniforms, uploaded once in {@link #applyUniforms(ShaderProgram)}. */
+    /**
+     * Packed layer uniforms, uploaded once in {@link #applyUniforms(ShaderProgram)}.
+     * {@code lattices} = {@code (stepU, stepV, stagger, scale)}, {@code offsets} =
+     * {@code (offsetU, offsetV, baseAngle, fanAngle)}; the two arrays share the six existing
+     * {@code vec4[16]} slots, so the pattern pass adds no uniforms.
+     */
     private final float[] rects = new float[MAX_LAYERS * 4];
     private final float[] ranges = new float[MAX_LAYERS * 4];
     private final float[] lattices = new float[MAX_LAYERS * 4];
@@ -347,13 +352,16 @@ public final class VatPatternAssets implements Disposable {
             ranges[r + 2] = flow != null ? flow.minV() : 0f;
             ranges[r + 3] = flow != null ? flow.maxV() : 1f;
 
-            lattices[r] = layer.step();
-            lattices[r + 1] = layer.stagger();
-            lattices[r + 2] = layer.baseAngle();
-            lattices[r + 3] = layer.fanAngle();
+            lattices[r] = layer.stepU();
+            lattices[r + 1] = layer.stepV();
+            lattices[r + 2] = layer.stagger();
+            lattices[r + 3] = layer.scale();
 
-            offsets[r] = PatternLayerInfo.wrapOffset(layer.offsetU(), layer.step());
-            offsets[r + 1] = PatternLayerInfo.wrapOffset(layer.offsetV(), layer.step());
+            // Per-axis phase wrap: U uses the across-flow repeat, V the along-flow one.
+            offsets[r] = PatternLayerInfo.wrapOffset(layer.offsetU(), layer.stepU());
+            offsets[r + 1] = PatternLayerInfo.wrapOffset(layer.offsetV(), layer.stepV());
+            offsets[r + 2] = layer.baseAngle();
+            offsets[r + 3] = layer.fanAngle();
 
             details[r] = layer.jitterAngle();
             details[r + 1] = layer.opacity();

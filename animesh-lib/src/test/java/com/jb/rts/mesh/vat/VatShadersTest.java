@@ -132,6 +132,25 @@ class VatShadersTest {
     }
 
     @Test
+    void fragmentSourceUsesIndependentStepsAndTheOverlapKernel() {
+        String fragment = VatShaders.fragmentShaderSource(false);
+        assertTrue(fragment.contains("(stepU, stepV, stagger, scale)"),
+            "u_patternLattice packs the two spacing axes and the motif scale");
+        assertTrue(fragment.contains("(offsetU, offsetV, baseAngle, fanAngle)"),
+            "the angles moved into the free slots of u_patternOffset");
+        assertTrue(fragment.contains("float stepU = max(lattice.x, 1e-4)"));
+        assertTrue(fragment.contains("float stepV = max(lattice.y, 1e-4)"));
+        assertTrue(fragment.contains("float scale = clamp(lattice.w, 0.05, 3.0)"),
+            "the 3x3 kernel is only exact up to PatternLayerInfo.MAX_SCALE");
+        assertTrue(fragment.contains("if (scale > 1.0)"),
+            "scale <= 1 must stay on the single-atlas-lookup fast path");
+        assertTrue(fragment.contains("stamp.rgb + accum.rgb"),
+            "overlapping stamps must composite source-over inside the layer");
+        assertTrue(fragment.contains("accum.rgb / accum.a"),
+            "fixed-function blending expects straight, non-premultiplied colour");
+    }
+
+    @Test
     void shaderSamplesOneTexelPerMatrixColumn() {
         String vertex = VatShaders.vertexShaderSource(false);
         // x = frame * 4 + column, y = bone  -> the layout documented in VatFormat.

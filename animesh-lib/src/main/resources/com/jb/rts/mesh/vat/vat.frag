@@ -40,8 +40,8 @@ uniform int   u_patternPaletteRows; // number of 256-wide palette rows
 uniform float u_hasPatternLocalUv; // 1.0 = a_patternLocalUv is present
 uniform vec4  u_patternRect[16];  // atlas rect (u0, v0, u1, v1)
 uniform vec4  u_patternRange[16]; // flow range (minU, maxU, minV, maxV)
-uniform vec4  u_patternLattice[16]; // (step, stagger, baseAngle, fanAngle)
-uniform vec4  u_patternOffset[16];  // (offsetU, offsetV, 0, 0), mesh units
+uniform vec4  u_patternLattice[16]; // (stepU, stepV, stagger, scale)
+uniform vec4  u_patternOffset[16];  // (offsetU, offsetV, baseAngle, fanAngle)
 uniform vec4  u_patternDetail[16];  // (jitterAngle, opacity, planar, flowIndex)
 uniform vec4  u_patternBits[16];    // (bit, blendCode, dominantIndex, averageCoverage)
 
@@ -111,6 +111,38 @@ vec3 paletteColor(float index255) {
         vec2((index255 + 0.5) / 256.0, (float(row) + 0.5) / float(rows))).rgb;
 }
 
+/** Per-cell rotation: planar badges use only the base angle. */
+float patternAngle(vec4 offset, float jitterAngle, float planar, float column, float row) {
+    return radians(planar > 0.5
+            ? offset.z
+            : offset.z + column * offset.w
+                    + (fract(sin(dot(vec2(column, row), vec2(127.1, 311.7))) * 43758.5453)
+                            - 0.5) * jitterAngle);
+}
+
+/**
+ * One motif stamp in layer space, returned premultiplied so overlapping stamps composite
+ * source-over inside the layer. `centred` is the fragment position in cell units relative to the
+ * stamp centre; `scale` enlarges the stamp beyond its cell (1.0 = exactly one cell, > 1
+ * overlaps the neighbours).
+ */
+vec4 patternStamp(vec4 rect, vec2 centred, float scale, float angle, float coverage,
+                  float opacity, float fade, float dominantIndex, float averageCoverage) {
+    // `local / scale` is the whole overlap mechanism: a larger stamp samples the same atlas
+    // tile over a wider cell footprint instead of shrinking the motif with the cell.
+    vec2 uv = vec2(centred.x * cos(angle) - centred.y * sin(angle),
+                   centred.x * sin(angle) + centred.y * cos(angle)) / scale + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) {
+        return vec4(0.0);
+    }
+    vec4 idx = textureLod(u_patternAtlas, mix(rect.xy, rect.zw, uv), 0.0);
+    if (idx.a <= 0.0) return vec4(0.0);
+    vec3 motif = mix(paletteColor(idx.r * 255.0), paletteColor(idx.g * 255.0), idx.b);
+    vec3 rgb = mix(motif, paletteColor(dominantIndex), fade);
+    float alpha = mix(idx.a * coverage, averageCoverage, fade) * opacity;
+    return vec4(rgb * alpha, alpha);
+}
+
 vec4 patternLayer(int layer) {
     vec4 flags = u_patternBits[layer];
     uint bit = uint(flags.x + 0.5);
@@ -119,10 +151,16 @@ vec4 patternLayer(int layer) {
     float coverage = texture(u_patternMasks, vec3(v_patternUv, float(layer))).r;
     if (coverage <= 0.003) return vec4(0.0);
 
-    vec4 lattice = u_patternLattice[layer];
-    vec4 detail = u_patternDetail[layer];
-    vec2 offset = u_patternOffset[layer].xy;
-    float stepV = max(lattice.x, 1e-4);
+    vec4 lattice = u_patternLattice[layer]; // (stepU, stepV, stagger, scale)
+    vec4 detail = u_patternDetail[layer];   // (jitter, opacity, planar, flow)
+    vec4 offset = u_patternOffset[layer];   // (offsetU, offsetV, baseAngle, fanAngle)
+    float stepU = max(lattice.x, 1e-4);
+    float stepV = max(lattice.y, 1e-4);
+    float stagger = lattice.z;
+    // The 3x3 neighbour kernel below is exact up to scale 3: a fragment's centred cell
+    // position stays in [-0.5, 0.5), so a stamp centred two cells away can only reach it
+    // once scale > 3. Keep this clamp in sync with PatternLayer.MAX_SCALE.
+    float scale = clamp(lattice.w, 0.05, 3.0);
     float planar = detail.z;
     vec4 range = u_patternRange[layer];
 
@@ -140,37 +178,44 @@ vec4 patternLayer(int layer) {
         fv = mix(range.z, range.w, decode16(raw.ba)) + offset.y;
     }
 
-    float column = floor(fu / stepV);
-    float localU = fu / stepV - column;
-    float phase = mod(column, 2.0) * lattice.y;
-    float row = floor(fv / stepV - phase);
-    float localV = fv / stepV - phase - row;
-    float angle = radians(planar > 0.5
-            ? lattice.z
-            : lattice.z + column * lattice.w
-                    + (fract(sin(dot(vec2(column, row), vec2(127.1, 311.7))) * 43758.5453)
-                            - 0.5) * detail.x);
-    vec2 local = vec2(localU, localV) - 0.5;
-    vec2 uv = vec2(local.x * cos(angle) - local.y * sin(angle),
-                   local.x * sin(angle) + local.y * cos(angle)) + 0.5;
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) {
-        return vec4(0.0);
-    }
+    // Independent spacing per axis: tight columns and wide rows are one setting each.
+    vec2 grid = vec2(fu / stepU, fv / stepV);
+    float column = floor(grid.x);
+    float phase = mod(column, 2.0) * stagger;
+    float row = floor(grid.y - phase);
+    vec2 centred = vec2(grid.x - column, grid.y - phase - row) - 0.5;
 
     // Screen-space footprint in atlas texels. The atlas is 2048² and the motif is sampled with
     // nearest filtering, so once one pixel covers more than a texel the motif has to fade.
     float footprint = max(fwidth(v_patternUv.x), fwidth(v_patternUv.y)) * u_patternAtlasSize;
     float fade = smoothstep(1.0, 3.0, footprint);
-
     vec4 rect = u_patternRect[layer];
-    vec4 idx = textureLod(u_patternAtlas, mix(rect.xy, rect.zw, uv), 0.0);
-    if (idx.a <= 0.0) return vec4(0.0);
-    vec3 a = paletteColor(idx.r * 255.0);
-    vec3 b = paletteColor(idx.g * 255.0);
-    vec3 motif = mix(a, b, idx.b);
-    vec3 rgb = mix(motif, paletteColor(flags.z), fade);
-    float alpha = mix(idx.a * coverage, flags.w, fade) * detail.y;
-    return vec4(rgb, alpha);
+
+    vec4 accum = patternStamp(rect, centred, scale,
+            patternAngle(offset, detail.x, planar, column, row),
+            coverage, detail.y, fade, flags.z, flags.w);
+    // scale <= 1 is the non-overlapping fast path: exactly one atlas lookup. Only a larger
+    // stamp can cross its cell edge, so the remaining 8 neighbours are skipped by the guard.
+    if (scale > 1.0) {
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (dx == 0 && dy == 0) continue;
+                float cx = column + float(dx);
+                // Every column carries its own brick phase, so the row base moves with it.
+                float gy = grid.y - mod(cx, 2.0) * stagger;
+                float cy = floor(gy) + float(dy);
+                vec2 neighbour = vec2(grid.x - cx, gy - cy) - 0.5;
+                vec4 stamp = patternStamp(rect, neighbour, scale,
+                        patternAngle(offset, detail.x, planar, cx, cy),
+                        coverage, detail.y, fade, flags.z, flags.w);
+                accum = vec4(stamp.rgb + accum.rgb * (1.0 - stamp.a),
+                             stamp.a + accum.a * (1.0 - stamp.a));
+            }
+        }
+    }
+    if (accum.a <= 0.0) return vec4(0.0);
+    // Fixed-function NORMAL/MULTIPLY/ADD expect straight (non-premultiplied) colour.
+    return vec4(accum.rgb / accum.a, accum.a);
 }
 
 void main() {

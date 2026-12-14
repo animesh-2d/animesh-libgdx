@@ -60,7 +60,9 @@ class PatternSetInfoTest {
         PatternLayerInfo chip = info.layerForBit(0);
         assertNotNull(chip);
         assertEquals("chip", chip.name());
-        assertEquals(12.5f, chip.step(), 1e-6f);
+        assertEquals(12.5f, chip.stepU(), 1e-6f, "a v12 export fills both axes from step");
+        assertEquals(12.5f, chip.stepV(), 1e-6f);
+        assertEquals(1f, chip.scale(), 1e-6f, "a v12 export has no motif scale");
         assertFalse(chip.planar());
         assertEquals(1.25f, chip.offsetU(), 1e-6f);
         assertEquals(2.5f, chip.offsetV(), 1e-6f);
@@ -71,7 +73,8 @@ class PatternSetInfoTest {
         PatternLayerInfo badge = info.layerForBit(1);
         assertNotNull(badge);
         assertTrue(badge.planar(), "planar survives the JSON round trip");
-        assertEquals(0.1f, badge.step(), 1e-6f);
+        assertEquals(0.1f, badge.stepU(), 1e-6f);
+        assertEquals(0.1f, badge.stepV(), 1e-6f);
 
         PatternFlowInfo flow = info.flow(0);
         assertNotNull(flow);
@@ -79,6 +82,25 @@ class PatternSetInfoTest {
         assertEquals(64, flow.height());
         assertEquals(-860.5f, flow.minU(), 1e-6f);
         assertEquals(862.5f, flow.maxV(), 1e-6f);
+    }
+
+    @Test
+    void parsesIndependentSpacingAndMotifScale() {
+        PatternLayerInfo layer = PatternLayerInfo.fromJson(new JsonReader().parse(
+            "{\"bit\":4,\"step\":99,\"stepU\":8,\"stepV\":40,\"scale\":2.5,"
+            + "\"atlasRect\":[0.1,0.2,0.3,0.4]}"));
+
+        assertEquals(8f, layer.stepU(), 1e-6f);
+        assertEquals(40f, layer.stepV(), 1e-6f);
+        assertEquals(2.5f, layer.scale(), 1e-6f);
+    }
+
+    @Test
+    void scaleIsClampedToTheShaderKernelRange() {
+        assertEquals(PatternLayerInfo.MAX_SCALE, PatternLayerInfo.fromJson(
+            new JsonReader().parse("{\"bit\":0,\"step\":10,\"scale\":99}")).scale(), 1e-6f);
+        assertEquals(PatternLayerInfo.MIN_SCALE, PatternLayerInfo.fromJson(
+            new JsonReader().parse("{\"bit\":0,\"step\":10,\"scale\":0.01}")).scale(), 1e-6f);
     }
 
     @Test
@@ -105,6 +127,8 @@ class PatternSetInfoTest {
         assertFalse(layer.planar());
         assertEquals(0f, layer.offsetU());
         assertEquals(0f, layer.offsetV());
+        assertEquals(PatternLayerInfo.DEFAULT_SCALE, layer.scale(), 1e-6f,
+            "an export without a motif scale keeps the one-cell default");
         assertEquals(PatternBlend.NORMAL, layer.blend());
         assertEquals(1f, layer.opacity());
         assertFalse(layer.hasMotif());

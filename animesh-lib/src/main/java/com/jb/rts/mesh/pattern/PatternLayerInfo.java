@@ -3,19 +3,26 @@ package com.jb.rts.mesh.pattern;
 import com.badlogic.gdx.utils.JsonValue;
 
 /**
- * Immutable runtime description of one version-12 surface-pattern layer.
+ * Immutable runtime description of one surface-pattern layer.
  *
- * <p>The fields are exactly the per-layer values a renderer uploads as uniforms; the mask and
- * flow images themselves are referenced by {@link #maskFile()} and {@link #flowIndex()}. The
- * {@link #bit()} is the stable per-instance toggle bit: a game enables this layer with
- * {@code instanceMask |= 1 << bit}, independent of the layer's position in the draw order.
+ * <p>The fields are exactly the per-layer values a renderer uploads as uniforms; the mask and flow
+ * images are referenced by {@link #maskFile()} / {@link #flowIndex()}. The {@link #bit()} is the
+ * stable per-instance toggle bit — a game enables the layer with {@code mask |= 1 << bit},
+ * independent of draw order.</p>
+ *
+ * <p>{@link #stepU()} and {@link #stepV()} are independent repeat distances in mesh units
+ * (across and along the flow); {@link #scale()} is the motif stamp size in cells, where values
+ * above {@code 1} enlarge the stamp beyond its cell so neighbouring stamps overlap. Exports
+ * before version 13 only carry the legacy single {@code step}, which fills both axes.</p>
  */
 public record PatternLayerInfo(
     int bit,
     String name,
     String maskFile,
     int flowIndex,
-    float step,
+    float stepU,
+    float stepV,
+    float scale,
     boolean planar,
     float offsetU,
     float offsetV,
@@ -38,12 +45,26 @@ public record PatternLayerInfo(
     /** Maximum flow fields in the editor's {@code PatternSet}. */
     public static final int MAX_FLOW_FIELDS = 4;
 
+    /**
+     * Smallest/largest motif scale. {@link #MAX_SCALE} must stay in sync with the shader's
+     * {@code 3x3} neighbour kernel and {@code PatternLayer.MAX_SCALE} in the editor: a stamp
+     * wider than three cells would clip at the kernel edge.
+     */
+    public static final float MIN_SCALE = 0.25f;
+    public static final float MAX_SCALE = 3.0f;
+    public static final float DEFAULT_SCALE = 1.0f;
+
     public PatternLayerInfo {
         if (bit < 0 || bit >= MAX_LAYERS) {
             throw new IllegalArgumentException("pattern layer bit must be 0..31, was " + bit);
         }
-        if (!(step > 0f) || !Float.isFinite(step)) {
-            throw new IllegalArgumentException("pattern layer step must be finite and > 0, was " + step);
+        if (!(stepU > 0f) || !Float.isFinite(stepU)) {
+            throw new IllegalArgumentException(
+                "pattern layer stepU must be finite and > 0, was " + stepU);
+        }
+        if (!(stepV > 0f) || !Float.isFinite(stepV)) {
+            throw new IllegalArgumentException(
+                "pattern layer stepV must be finite and > 0, was " + stepV);
         }
         if (flowIndex < 0 || flowIndex >= MAX_FLOW_FIELDS) {
             throw new IllegalArgumentException(
@@ -52,6 +73,7 @@ public record PatternLayerInfo(
         name = name != null ? name : "";
         maskFile = maskFile != null ? maskFile : "";
         blend = blend != null ? blend : PatternBlend.NORMAL;
+        scale = clampScale(scale);
         offsetU = finite(offsetU);
         offsetV = finite(offsetV);
         stagger = clamp01(finite(stagger));
@@ -67,6 +89,35 @@ public record PatternLayerInfo(
         averageCoverage = clamp01(finite(averageCoverage));
     }
 
+    /**
+     * Source-compatible constructor for the pre-13 single-step layer: both axes receive
+     * {@code step} and the motif scale stays {@code 1}.
+     *
+     * @deprecated use the canonical constructor with independent {@code stepU}/{@code stepV} and
+     *             {@code scale}
+     */
+    @Deprecated
+    public PatternLayerInfo(int bit, String name, String maskFile, int flowIndex, float step,
+                            boolean planar, float offsetU, float offsetV, float stagger,
+                            float baseAngle, float fanAngle, float jitterAngle, float opacity,
+                            PatternBlend blend, float atlasU0, float atlasV0, float atlasU1,
+                            float atlasV1, int dominantIndex, float averageCoverage) {
+        this(bit, name, maskFile, flowIndex, step, step, DEFAULT_SCALE, planar, offsetU, offsetV,
+            stagger, baseAngle, fanAngle, jitterAngle, opacity, blend, atlasU0, atlasV0,
+            atlasU1, atlasV1, dominantIndex, averageCoverage);
+    }
+
+    /**
+     * Legacy single repeat distance.
+     *
+     * @deprecated the along-flow repeat is {@link #stepV()} (the across-flow one is
+     *             {@link #stepU()})
+     */
+    @Deprecated
+    public float step() {
+        return stepV;
+    }
+
     /** Parses one entry of the JSON {@code pattern.layers} array. */
     public static PatternLayerInfo fromJson(JsonValue node) {
         if (node == null) throw new IllegalArgumentException("pattern layer node is null");
@@ -75,12 +126,17 @@ public record PatternLayerInfo(
         float v0 = rect != null && rect.size > 1 ? rect.get(1).asFloat() : 0f;
         float u1 = rect != null && rect.size > 2 ? rect.get(2).asFloat() : 0f;
         float v1 = rect != null && rect.size > 3 ? rect.get(3).asFloat() : 0f;
+        // Exports before version 13 only carry `step`; it fills both axes so an old layer
+        // keeps its original spacing instead of falling back to the default.
+        float legacyStep = positive(node.getFloat("step", 50f), 50f);
         return new PatternLayerInfo(
             node.getInt("bit", 0),
             node.getString("name", ""),
             node.getString("maskFile", ""),
             node.getInt("flow", 0),
-            positive(node.getFloat("step", 50f), 50f),
+            positive(node.getFloat("stepU", legacyStep), legacyStep),
+            positive(node.getFloat("stepV", legacyStep), legacyStep),
+            node.getFloat("scale", DEFAULT_SCALE),
             node.getBoolean("planar", false),
             node.getFloat("offsetU", 0f),
             node.getFloat("offsetV", 0f),
@@ -120,6 +176,11 @@ public record PatternLayerInfo(
 
     private static float positive(float value, float fallback) {
         return Float.isFinite(value) && value > 0f ? value : fallback;
+    }
+
+    private static float clampScale(float value) {
+        if (!Float.isFinite(value) || value <= 0f) return DEFAULT_SCALE;
+        return Math.max(MIN_SCALE, Math.min(MAX_SCALE, value));
     }
 
     private static float finite(float value) {

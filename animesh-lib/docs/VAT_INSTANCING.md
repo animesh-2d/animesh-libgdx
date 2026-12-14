@@ -309,7 +309,7 @@ pattern bones exist any more.
 | layer selection | `a_instancePatternMask` — one `GL_UNSIGNED_INT` per instance (`glVertexAttribIPointer`, bit *n* = layer bit *n*) |
 | palette row | `a_instancePaletteRow` — one float per instance (divisor 1) into a 256-wide × N-row palette texture |
 | textures | `VatPatternAssets`: `patterns_atlas.png` (R/G indices, B blend, A coverage), `TextureArray` of masks, up to four flow-coordinate maps, 256×4 palette |
-| metadata | `PatternSetInfo` (`PatternLayerInfo` + `PatternFlowInfo`), parsed from JSON v12 or the `.pattern.json` sidecar of a `.vat` |
+| metadata | `PatternSetInfo` (`PatternLayerInfo` + `PatternFlowInfo`), parsed from JSON v13 or the `.pattern.json` sidecar of a `.vat` |
 
 ```java
 VatPatternAssets pattern = VatPatternAssets.load(exportJson); // or the .pattern.json sidecar
@@ -325,8 +325,14 @@ batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
   fades to `palette[dominantIndex] * averageCoverage` instead of aliasing.
 - A **planar** layer uses `patternLocalUv * worldSpan + offset`; a skeleton layer decodes
   `pattern_flow_coord_<i>.png` with `coordRange` and then applies `offsetU`/`offsetV`. Both paths
-  feed the same brick lattice (`step`, `stagger`, `baseAngle`, `fanAngle`, `jitterAngle`). Legacy
-  v12 exports without the local channel fall back to the packed UV.
+  feed the same brick lattice (`stepU`, `stepV`, `scale`, `stagger`, `baseAngle`, `fanAngle`,
+  `jitterAngle`). `stepU`/`stepV` are independent repeat distances (across/along the flow), so
+  motifs can be packed tighter on one axis only. `scale` decouples the stamp size from the cell:
+  values above `1` sample the motif at `local / scale`, so neighbouring stamps overlap and
+  composite source-over inside the layer. `scale <= 1` evaluates a single cell (one atlas lookup);
+  larger stamps add the `3x3` neighbourhood, which is exact for the whole `0.25..3.0` range
+  (`PatternLayerInfo.MAX_SCALE`). Exports before v13 only carry `step`, which fills both axes.
+  Legacy v12 exports without the local channel fall back to the packed UV.
 - Both pattern vertex streams are optional and independent of the model texture UV stream. An older
   `.vat` file loads unchanged; its legacy `PAT1` single-coverage block is skipped. A mesh with no
   UVs keeps the exact previous 40-byte vertex layout.
@@ -340,7 +346,7 @@ batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
   drops its triangles from the loaded topology (and compacts the per-corner skin/colour tables), so
   the shader paints the motif **once** and the mesh bounds/hitboxes stay the pattern-free
   silhouette. `MeshExport.excludedMotifTriangles` reports the count; the player logs it.
-- Authoring, JSON field names (version 12) and the sidecar PNG contract: the editor repository's
+- Authoring, JSON field names (version 13) and the sidecar PNG contract: the editor repository's
   `export/README.md` and `PatternSurfaceLayout`.
 
 Guarded by `PatternSetInfoTest`, `MeshExportPatternTest`, `MeshExportMotifTest` (motif objects are

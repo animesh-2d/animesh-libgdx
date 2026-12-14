@@ -174,13 +174,13 @@ public final class VatShaders {
     public static final String UNIFORM_PATTERN_RECT = "u_patternRect";
     /** Per-layer flow coordinate range: {@code (minU, maxU, minV, maxV)}. */
     public static final String UNIFORM_PATTERN_RANGE = "u_patternRange";
-    /** Per-layer lattice: {@code (step, stagger, baseAngle, fanAngle)}. */
+    /** Per-layer lattice: {@code (stepU, stepV, stagger, scale)}. */
     public static final String UNIFORM_PATTERN_LATTICE = "u_patternLattice";
-    /** Per-layer phase offsets: {@code (offsetU, offsetV, 0, 0)}, mesh units. */
+    /** Per-layer phase offsets and angles: {@code (offsetU, offsetV, baseAngle, fanAngle)}. */
     public static final String UNIFORM_PATTERN_OFFSET = "u_patternOffset";
     /** Per-layer detail: {@code (jitterAngle, opacity, planar, flowIndex)}. */
     public static final String UNIFORM_PATTERN_DETAIL = "u_patternDetail";
-    /** Per-layer flags: {@code (bit, blendCode, 0, 0)}. */
+    /** Per-layer flags: {@code (bit, blendCode, dominantIndex, averageCoverage)}. */
     public static final String UNIFORM_PATTERN_BITS = "u_patternBits";
 
     // ---- diagnostic rest-pose body mask (see VatInstancedMesh#setDebugPattern) ----------
