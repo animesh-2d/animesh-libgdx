@@ -189,6 +189,13 @@ public final class MeshExport {
     public final float[] patternLocalUvs;
 
     /**
+     * Per <b>expanded</b> vertex flow texture-array index ({@value #PATTERN_FLOW_FLOATS} float,
+     * version 14), or an empty array for a v12/v13 export. Selects the object's own coordinate
+     * map in the runtime flow array; expanded through the same corner mapping as {@link #uvs}.
+     */
+    public final float[] patternFlow;
+
+    /**
      * Version-12 pattern metadata (layers, flow fields, atlas/mask names), or {@code null}. The
      * runtime turns it into {@code VatPatternAssets}; this class intentionally carries no GL
      * objects.
@@ -200,6 +207,14 @@ public final class MeshExport {
 
     /** Floats per expanded vertex in {@link #patternLocalUvs}. */
     public static final int PATTERN_LOCAL_UV_FLOATS = 2;
+
+    /** Floats per expanded vertex in {@link #patternFlow}. */
+    public static final int PATTERN_FLOW_FLOATS = 1;
+
+    /** True when the export carries version-14 per-object flow indices. */
+    public boolean hasPatternFlow() {
+        return patternFlow != null && patternFlow.length >= PATTERN_FLOW_FLOATS;
+    }
 
     /** True when the export carries version-12 pattern metadata and per-vertex pattern UVs. */
     public boolean hasPatterns() {
@@ -243,7 +258,8 @@ public final class MeshExport {
                java.util.Map<String, Float> animationFps,
                java.util.Map<String, Boolean> animationLooping,
                String textureFile, float[] uvs,
-               PatternSetInfo pattern, float[] patternUvs, float[] patternLocalUvs) {
+               PatternSetInfo pattern, float[] patternUvs, float[] patternLocalUvs,
+               float[] patternFlow) {
         this.name = name;
         this.measurement = measurement;
         this.yUp = yUp;
@@ -269,5 +285,6 @@ public final class MeshExport {
         this.pattern = pattern;
         this.patternUvs = patternUvs != null ? patternUvs : new float[0];
         this.patternLocalUvs = patternLocalUvs != null ? patternLocalUvs : new float[0];
+        this.patternFlow = patternFlow != null ? patternFlow : new float[0];
     }
 }

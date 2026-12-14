@@ -96,9 +96,25 @@ public final class VatFormat {
      */
     public static final int PATTERN_LOCAL_MARKER = ('P' << 24) | ('A' << 16) | ('T' << 8) | '3';
 
+    /**
+     * Marker of the version-14 <b>per-vertex flow index</b> section ({@code 'P','A','T','4'}):
+     * one float per expanded vertex selecting the object's slice in the runtime flow texture
+     * array. Written after {@code PAT3}; a v13 reader stops at the section and keeps its
+     * layer-based flow index.
+     */
+    public static final int PATTERN_FLOW_MARKER = ('P' << 24) | ('A' << 16) | ('T' << 8) | '4';
+
+    /** Floats per expanded vertex of the {@code a_patternFlow} channel (one index). */
+    public static final int PATTERN_FLOW_FLOATS_PER_VERTEX = 1;
+
     /** Bytes one pattern section occupies for {@code vertexCount} vertices (marker + count + data). */
     public static int patternSectionBytes(int vertexCount) {
         return 8 + vertexCount * PATTERN_FLOATS_PER_VERTEX * 4;
+    }
+
+    /** Bytes the version-14 flow-index section occupies (marker + count + one float each). */
+    public static int patternFlowSectionBytes(int vertexCount) {
+        return 8 + vertexCount * PATTERN_FLOW_FLOATS_PER_VERTEX * 4;
     }
 
     /** Floats per skinned vertex in the static VBO (3 pos + 1 packed colour + 2×influences). */

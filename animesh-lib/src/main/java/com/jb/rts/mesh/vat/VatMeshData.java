@@ -38,9 +38,11 @@ import com.jb.rts.mesh.blend.ColorPalette;
  * with one.
  *
  * <h3>Pattern UVs (optional)</h3>
- * A mesh painted with the editor's version-12 pattern system carries one dedicated
- * {@code a_patternUv} pair per expanded vertex ({@link #patternUvs()}). The UV table is uploaded as
- * its own static VBO, so a mesh without a pattern keeps the exact
+ * A mesh painted with the editor's pattern system carries one dedicated
+ * {@code a_patternUv} pair per expanded vertex ({@link #patternUvs()}) and, since export version 14,
+ * one {@code a_patternFlow} index per vertex ({@link #patternFlow()}) that selects the connected
+ * object's own slice in the runtime flow texture array. Each table is uploaded as its own static
+ * VBO, so a mesh without a pattern keeps the exact
  * {@value VatFormat#FLOATS_PER_VERTEX}-float layout and every older {@code .vat} file stays valid.
  * The fragment shader projects the palette-index atlas and the coverage/flow maps through this
  * pair; layer toggling is per instance ({@code a_instancePatternMask}).
@@ -72,6 +74,12 @@ public final class VatMeshData {
     private final float[] patternUvs;
     /** Optional island-local planar UV pair per vertex, or empty: legacy packed fallback. */
     private final float[] patternLocalUvs;
+    /**
+     * Optional per-vertex <b>flow texture-array index</b> ({@code a_patternFlow}, version 14), or
+     * empty for a v12/v13 bake. One float per vertex because the shader reads a {@code float}
+     * attribute; the values are small integers (one per connected object).
+     */
+    private final float[] patternFlow;
     private final int vertexCount;
 
     /**
@@ -181,6 +189,20 @@ public final class VatMeshData {
                        int[] boneIds, float[] weights, int[] sourceVertex,
                        String[] boneNames, boolean[] stepVertices, float[] uvs,
                        int[] paletteIndices, float[] patternUvs, float[] patternLocalUvs) {
+        this(positions, colors, boneIds, weights, sourceVertex, boneNames, stepVertices, uvs,
+            paletteIndices, patternUvs, patternLocalUvs, null);
+    }
+
+    /**
+     * Full form including the version-14 per-vertex <b>flow index</b> ({@code a_patternFlow}).
+     * A present table must describe every expanded vertex; {@code null}/empty keeps a v12/v13
+     * bake working (the shader then samples slice 0).
+     */
+    public VatMeshData(float[] positions, float[] colors,
+                       int[] boneIds, float[] weights, int[] sourceVertex,
+                       String[] boneNames, boolean[] stepVertices, float[] uvs,
+                       int[] paletteIndices, float[] patternUvs, float[] patternLocalUvs,
+                       float[] patternFlow) {
         if (positions == null || colors == null || boneIds == null || weights == null) {
             throw new IllegalArgumentException("VAT mesh arrays must not be null.");
         }
@@ -247,6 +269,14 @@ public final class VatMeshData {
                     + (count * VatFormat.PATTERN_LOCAL_FLOATS_PER_VERTEX) + ", was "
                     + patternLocalUvs.length);
         }
+        if (patternFlow != null && patternFlow.length != 0
+                && patternFlow.length != count * VatFormat.PATTERN_FLOW_FLOATS_PER_VERTEX) {
+            throw new IllegalArgumentException(
+                "patternFlow length must be vertexCount*"
+                    + VatFormat.PATTERN_FLOW_FLOATS_PER_VERTEX + " = "
+                    + (count * VatFormat.PATTERN_FLOW_FLOATS_PER_VERTEX) + ", was "
+                    + patternFlow.length);
+        }
 
         this.positions = positions;
         this.colors = colors;
@@ -260,6 +290,7 @@ public final class VatMeshData {
             ? paletteIndices.clone() : new int[0];
         this.patternUvs = sanitizePatternUvs(patternUvs);
         this.patternLocalUvs = sanitizePatternUvs(patternLocalUvs);
+        this.patternFlow = sanitizePatternUvs(patternFlow);
         this.vertexCount = count;
 
         validateInfluences();
@@ -390,6 +421,20 @@ public final class VatMeshData {
     /** True when the additive island-local planar channel is present. */
     public boolean hasPatternLocalUvs() {
         return patternLocalUvs.length == vertexCount * VatFormat.PATTERN_LOCAL_FLOATS_PER_VERTEX
+            && vertexCount > 0;
+    }
+
+    /**
+     * Per-vertex flow texture-array index ({@code a_patternFlow}, version 14), or an empty array
+     * for a v12/v13 bake. Uploaded as its own static VBO; selects the object's flow map.
+     */
+    public float[] patternFlow() {
+        return patternFlow;
+    }
+
+    /** True when this mesh carries the version-14 per-object flow index channel. */
+    public boolean hasPatternFlow() {
+        return patternFlow.length == vertexCount * VatFormat.PATTERN_FLOW_FLOATS_PER_VERTEX
             && vertexCount > 0;
     }
 

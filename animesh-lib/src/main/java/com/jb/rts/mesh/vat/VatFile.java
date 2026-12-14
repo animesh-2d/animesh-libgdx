@@ -53,10 +53,11 @@ import java.util.List;
  * The section is purely additive: an unpainted mesh writes nothing (so its file is byte-identical
  * to a pre-pattern bake) and an older reader stops after the payload and ignores it. A painted mesh
  * may append a second {@code PAT3} block with island-local planar UVs (same header shape, 2 floats
- * per vertex); the reader consumes any sequence of known trailing blocks. The legacy
- * {@code PAT1} coverage block is still recognised and skipped, so a v0.10 bake loads unchanged
- * (without a pattern). Readers of this build detect the marker and skip any trailing bytes they do
- * not know, which leaves room for later sections without another version bump.
+ * per vertex) and, since export version 14, a {@code PAT4} block with one flow-array index per
+ * expanded vertex (1 float each); the reader consumes any sequence of known trailing blocks. The
+ * legacy {@code PAT1} coverage block is still recognised and skipped, so a v0.10 bake loads
+ * unchanged (without a pattern). Readers of this build detect the marker and skip any trailing bytes
+ * they do not know, which leaves room for later sections without another version bump.
  *
  * <p>The layer/flow metadata and the mask/atlas PNGs are not part of the binary container; they
  * live in the export JSON and its sidecars ({@code PatternSetInfo} +
@@ -306,7 +307,7 @@ public final class VatFile {
 
             PatternSections sections = readPatternSections(in, vertexCount, sourceName);
             VatMeshData mesh = new VatMeshData(positions, colors, boneIds, weights, null, boneNames,
-                null, null, null, sections.patternUvs, sections.patternLocalUvs);
+                null, null, null, sections.patternUvs, sections.patternLocalUvs, sections.patternFlow);
             VatAnimationData animation = new VatAnimationData(
                 animationName, boneCount, frameCount, fps,
                 (flags & VatFormat.FLAG_LOOPING) != 0, frameTimes, matrices);
@@ -381,7 +382,7 @@ public final class VatFile {
             // The optional pattern section sits after every clip, so it is read last.
             PatternSections sections = readPatternSections(in, vertexCount, sourceName);
             VatMeshData mesh = new VatMeshData(positions, colors, boneIds, weights, null, boneNames,
-                null, null, null, sections.patternUvs, sections.patternLocalUvs);
+                null, null, null, sections.patternUvs, sections.patternLocalUvs, sections.patternFlow);
             return new FileContent(mesh, animations);
         } catch (IOException e) {
             throw new GdxRuntimeException("Failed to read VAT container " + sourceName + ".", e);
@@ -446,6 +447,11 @@ public final class VatFile {
             out.writeInt(mesh.vertexCount());
             for (float v : mesh.patternLocalUvs()) out.writeFloat(v);
         }
+        if (mesh.hasPatternFlow()) {
+            out.writeInt(VatFormat.PATTERN_FLOW_MARKER);
+            out.writeInt(mesh.vertexCount());
+            for (float v : mesh.patternFlow()) out.writeFloat(v);
+        }
     }
 
     /**
@@ -457,6 +463,7 @@ public final class VatFile {
                                                        String sourceName) throws IOException {
         float[] patternUvs = null;
         float[] patternLocalUvs = null;
+        float[] patternFlow = null;
         while (in.available() >= 8) {
             int marker = in.readInt();
             int count = in.readInt();
@@ -486,19 +493,30 @@ public final class VatFile {
                     count * VatFormat.PATTERN_LOCAL_FLOATS_PER_VERTEX);
                 continue;
             }
+            if (marker == VatFormat.PATTERN_FLOW_MARKER) {
+                if (count != vertexCount) {
+                    throw new GdxRuntimeException("VAT " + sourceName + " declares " + count
+                        + " flow indices for " + vertexCount + " vertices.");
+                }
+                patternFlow = readFloats(in,
+                    count * VatFormat.PATTERN_FLOW_FLOATS_PER_VERTEX);
+                continue;
+            }
             // Unknown trailing section from a newer writer: leave the known data untouched.
             break;
         }
-        return new PatternSections(patternUvs, patternLocalUvs);
+        return new PatternSections(patternUvs, patternLocalUvs, patternFlow);
     }
 
     private static final class PatternSections {
         final float[] patternUvs;
         final float[] patternLocalUvs;
+        final float[] patternFlow;
 
-        PatternSections(float[] patternUvs, float[] patternLocalUvs) {
+        PatternSections(float[] patternUvs, float[] patternLocalUvs, float[] patternFlow) {
             this.patternUvs = patternUvs;
             this.patternLocalUvs = patternLocalUvs;
+            this.patternFlow = patternFlow;
         }
     }
 

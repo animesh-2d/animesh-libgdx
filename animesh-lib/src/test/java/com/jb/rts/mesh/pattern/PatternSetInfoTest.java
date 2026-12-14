@@ -163,6 +163,48 @@ class PatternSetInfoTest {
     }
 
     @Test
+    void perObjectFlowDetectionSeparatesTheVersion14Contract() {
+        PatternSetInfo legacy = PatternSetInfo.fromJson(
+            new JsonReader().parse(JSON).get("pattern"));
+        assertFalse(legacy.perObjectFlow(), "a block without version/flowCount is pre-14");
+        assertEquals(12, legacy.version());
+
+        String v14 = """
+            {
+              "pattern": {
+                "version": 14,
+                "maskSize": 1024,
+                "worldSpan": 64.5,
+                "atlasSize": 2048,
+                "flowCount": 2,
+                "flowSize": 128,
+                "coordRange": [-10, 10, -20, 20],
+                "layers": [
+                  { "bit": 0, "name": "stripes", "maskFile": "pattern_mask_0.png",
+                    "flow": 0, "step": 10, "atlasRect": [0.0, 0.0, 0.5, 0.5] }
+                ],
+                "flowFields": [
+                  { "index": 0, "objectId": "head", "width": 128, "height": 128,
+                    "coordFile": "pattern_flow_coord_0.png",
+                    "coordRange": [-10, 10, -20, 20] },
+                  { "index": 7, "objectId": "ear", "width": 128, "height": 128,
+                    "coordFile": "pattern_flow_coord_7.png",
+                    "coordRange": [-10, 10, -20, 20] }
+                ]
+              }
+            }
+            """;
+        PatternSetInfo info = PatternSetInfo.fromJson(
+            new JsonReader().parse(v14).get("pattern"));
+        assertNotNull(info);
+        assertTrue(info.perObjectFlow(), "version 14 selects the flow per vertex");
+        assertEquals(14, info.version());
+        assertEquals(128, info.flowSize());
+        assertEquals(2, info.flowFields().length);
+        assertNotNull(info.flow(7), "a per-object export may use sparse flow indices");
+    }
+
+    @Test
     void decode16MatchesTheShaderFormula() {
         assertEquals(0f, PatternFlowInfo.decode16(0f, 0f));
         assertEquals(1f, PatternFlowInfo.decode16(1f, 1f), 1e-6f);

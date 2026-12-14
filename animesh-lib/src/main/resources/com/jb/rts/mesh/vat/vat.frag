@@ -14,6 +14,8 @@ in vec2 v_localPos;
 in vec2 v_patternUv;
 /** Optional island-local planar UV (only when the mesh carries the planar channel). */
 in vec2 v_patternLocalUv;
+/** Version-14 flow texture-array slice of this fragment's object (flat, per vertex). */
+flat in float v_patternFlow;
 /** Per-instance layer mask; bit n enables the layer with stable bit n. */
 flat in uint v_instancePatternMask;
 /** Per-instance palette row (0 = default). */
@@ -27,12 +29,10 @@ uniform float u_hasTexture;  // 1.0 = sample u_texture instead of v_color
 // Coverage/masks/flow/atlas are sampled with nearest filtering (indices must not be averaged).
 __PATTERN_ATLAS_UNIFORM__
 __PATTERN_MASKS_UNIFORM__
-__PATTERN_FLOW0_UNIFORM__
-__PATTERN_FLOW1_UNIFORM__
-__PATTERN_FLOW2_UNIFORM__
-__PATTERN_FLOW3_UNIFORM__
+__PATTERN_FLOW_UNIFORM__
 __PATTERN_PALETTE_UNIFORM__
 uniform float u_hasPatternData;   // 1.0 = the batch has pattern assets
+uniform float u_hasPatternFlow;   // 1.0 = a_patternFlow selects the slice (v14)
 uniform int   u_patternLayerCount;
 uniform float u_patternWorldSpan; // mesh units covered by the packed UV square
 uniform float u_patternAtlasSize; // palette-index atlas edge in texels
@@ -87,12 +87,9 @@ float decode16(vec2 rg) {
     return (rg.r * 255.0 * 256.0 + rg.g * 255.0) / 65535.0;
 }
 
-/** Flow coordinate map selected by the layer's flow index. */
-vec4 sampleFlow(int index, vec2 uv) {
-    if (index == 1) return texture(u_patternFlow1, uv);
-    if (index == 2) return texture(u_patternFlow2, uv);
-    if (index == 3) return texture(u_patternFlow3, uv);
-    return texture(u_patternFlow0, uv);
+/** Flow coordinate map of the selected object (version 14: one array slice per object). */
+vec4 sampleFlow(vec2 uv, int index) {
+    return texture(u_patternFlow, vec3(uv, float(index)));
 }
 
 /**
@@ -173,7 +170,12 @@ vec4 patternLayer(int layer) {
         fu = planarUv.x * u_patternWorldSpan + offset.x;
         fv = planarUv.y * u_patternWorldSpan + offset.y;
     } else {
-        vec4 raw = sampleFlow(int(detail.w + 0.5), v_patternUv);
+        // Version 14 selects the object's own flow slice per vertex; a pre-14 export keeps its
+        // per-layer flow index (`u_patternDetail[layer].w`).
+        int flowSlice = u_hasPatternFlow > 0.5
+            ? int(v_patternFlow + 0.5)
+            : int(detail.w + 0.5);
+        vec4 raw = sampleFlow(v_patternUv, flowSlice);
         fu = mix(range.x, range.y, decode16(raw.rg)) + offset.x;
         fv = mix(range.z, range.w, decode16(raw.ba)) + offset.y;
     }

@@ -314,7 +314,7 @@ public final class MeshClipLoader {
                     VatVertexOffsetBaker.DEFAULT_EPSILON);
                 sharedSkin = patched.get(0).skin();
                 sharedMeshData = VatSkinBaker.meshData(e.meshes.get(0), sharedSkin, e.palette,
-                    e.stepVertices, e.uvs, e.patternUvs, e.patternLocalUvs);
+                    e.stepVertices, e.uvs, e.patternUvs, e.patternLocalUvs, e.patternFlow);
             } catch (IllegalArgumentException ex) {
                 Gdx.app.log("MeshClipLoader", "WARNING: cannot bake one shared skin ("
                     + ex.getMessage() + ") - baking those clips through the pose fallback; "
@@ -350,7 +350,7 @@ public final class MeshClipLoader {
                     MeshSkin restSkin = sharedSkin != null ? sharedSkin : e.skin;
                     VatMeshData restMesh = sharedMeshData != null ? sharedMeshData
                         : VatSkinBaker.meshData(e.meshes.get(0), restSkin, e.palette,
-                            e.stepVertices, e.uvs, e.patternUvs, e.patternLocalUvs);
+                            e.stepVertices, e.uvs, e.patternUvs, e.patternLocalUvs, e.patternFlow);
                     VatAnimationData animation =
                         VatSkinBaker.restAnimation(restSkin, frameRate(1));
                     group = new VatInstancedMesh(restMesh, animation, copies,
@@ -458,7 +458,7 @@ public final class MeshClipLoader {
         VatPoseBaker.Result baked = VatPoseBaker.bake(
             e.name + "_" + name, frames, e.palette, frameRate(frames.size()), looping,
             frameTimes, e.stepVertices, attachmentSteps, e.uvs, e.patternUvs,
-            e.patternLocalUvs, limits);
+            e.patternLocalUvs, e.patternFlow, limits);
         VatInstancedMesh group = new VatInstancedMesh(baked.mesh(), baked.animation(), copies,
             textureFor(baked.mesh()));
         Gdx.app.log("MeshClipLoader", "  -> VAT pose group '" + name + "' created ("

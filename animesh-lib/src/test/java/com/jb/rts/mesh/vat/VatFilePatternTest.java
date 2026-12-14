@@ -40,12 +40,18 @@ class VatFilePatternTest {
 
     /** One triangle, optional pattern and island-local planar UVs. */
     private static VatMeshData mesh(float[] patternUvs, float[] patternLocalUvs) {
+        return mesh(patternUvs, patternLocalUvs, null);
+    }
+
+    /** One triangle, optional pattern UVs, planar UVs and version-14 flow indices. */
+    private static VatMeshData mesh(float[] patternUvs, float[] patternLocalUvs,
+                                    float[] patternFlow) {
         float[] positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
         float[] colors = {1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1};
         int[] ids = {0, 0, 0, 1, 1, 1, 0, 1, 0};
         float[] weights = {1, 0, 0, 1, 0, 0, 0.5f, 0.5f, 0};
         return new VatMeshData(positions, colors, ids, weights, null,
-            new String[]{"a", "b"}, null, null, null, patternUvs, patternLocalUvs);
+            new String[]{"a", "b"}, null, null, null, patternUvs, patternLocalUvs, patternFlow);
     }
 
     @Test
@@ -85,6 +91,38 @@ class VatFilePatternTest {
         FileHandle file = new FileHandle(new File(dir, "plain_for_length.vat"));
         VatFile.writeAll(file, mesh(null), List.of(clip(2)));
         return file.length();
+    }
+
+    @Test
+    void perObjectFlowIndicesRoundTripInTheirOwnSection(@TempDir File dir) {
+        VatMeshData mesh = mesh(new float[]{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f},
+            new float[]{0f, 0f, 0.25f, 0f, 0f, 0.5f},
+            new float[]{0f, 0f, 3f});
+        FileHandle file = new FileHandle(new File(dir, "per_object.vat"));
+        VatFile.writeAll(file, mesh, List.of(clip(2)));
+
+        VatFile.FileContent loaded = VatFile.loadAll(file);
+
+        assertTrue(loaded.mesh().hasPatternFlow(),
+            "the version-14 flow indices must survive a container round trip");
+        assertArrayEquals(new float[]{0f, 0f, 3f},
+            loaded.mesh().patternFlow(), 1e-6f);
+        assertEquals(unpaintedLength(dir) + VatFormat.patternSectionBytes(3)
+                + VatFormat.patternLocalSectionBytes(3) + VatFormat.patternFlowSectionBytes(3),
+            file.length(), "PAT4 is additive and independently sized");
+    }
+
+    @Test
+    void oldBakesWithoutPat4KeepAnEmptyFlowTable(@TempDir File dir) {
+        FileHandle file = new FileHandle(new File(dir, "v13.vat"));
+        VatFile.writeAll(file, mesh(new float[]{1f, 0f, 0f, 1f, 1f, 1f},
+            new float[]{0f, 0f, 0.25f, 0f, 0f, 0.5f}, null), List.of(clip(2)));
+
+        VatFile.FileContent loaded = VatFile.loadAll(file);
+
+        assertTrue(loaded.mesh().hasPatternUvs());
+        assertFalse(loaded.mesh().hasPatternFlow(),
+            "a pre-14 bake falls back to the layer's flow index");
     }
 
     @Test

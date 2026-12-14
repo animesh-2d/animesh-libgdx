@@ -61,13 +61,14 @@ It is off by default and free when off:
 batch.setDebugPattern(VatShaders.PATTERN_OWNED);   // 0 = off, 1 = neutral, 2 = owned (team gold)
 ```
 
-### Surface patterns (version-12 layers)
+### Surface patterns (version-14 layers, per-object flow)
 
 A painted mesh carries the dedicated per-vertex **pattern UV** stream (`a_patternUv`), the optional
-**island-local planar** stream (`a_patternLocalUv`) plus the version-12 layer metadata. The runtime
-loads the palette-index atlas, one coverage mask per layer, the flow-coordinate maps and a
-256-wide × 4-row palette texture into one shared, disposable `VatPatternAssets`; instances choose
-layers with a 32-bit mask and a palette row:
+**island-local planar** stream (`a_patternLocalUv`), the version-14 **per-object flow index**
+(`a_patternFlow`) plus the layer metadata. The runtime loads the palette-index atlas, one coverage
+mask per layer, a flow-coordinate **texture array** (one slice per connected object) and a 256-wide
+× 4-row palette texture into one shared, disposable `VatPatternAssets`; instances choose layers with
+a 32-bit mask and a palette row:
 
 ```java
 // JSON export: reads "pattern" and the sidecars next to it.
@@ -85,19 +86,21 @@ pattern.updatePalette(2, oilPalette);            // one 256-wide row
 ```
 
 * `VatMeshData.patternUvs()` and `patternLocalUvs()` are two floats per expanded vertex, each
-  uploaded as its **own** optional VBO (`a_patternUv`, `a_patternLocalUv`). A mesh without them
+  uploaded as its **own** optional VBO (`a_patternUv`, `a_patternLocalUv`); `patternFlow()` adds the
+  version-14 `a_patternFlow` index (one float per vertex, `PAT4`). A mesh without them
   keeps the old 40-byte vertex layout; older `.vat` files load unchanged (legacy `PAT1` skipped,
-  `PAT3` is additive).
+  `PAT3`/`PAT4` are additive).
 * `a_instancePatternMask` is a real **32-bit integer** attribute (`glVertexAttribIPointer`); bit
   *n* enables the layer whose stable `bit` is *n*. The fragment shader draws at most 16 layers
   (`VatShaders.MAX_PATTERN_LAYERS`); loading more is an explicit error, while all 32 mask bits
   remain addressable.
 * `a_instancePaletteRow` is one float per instance (divisor 1). The shader clamps it into the
   loaded palette rows and recolours the same index atlas per instance.
-* Each layer carries `step`, atlas rectangle, opacity and blend mode plus the version-12
-  **planar** flag and `offsetU`/`offsetV`. Skeleton layers sample the baked flow-coordinate map;
-  planar layers use `patternLocalUv * worldSpan` (falling back to the packed UV for old exports),
-  so badges stay rigid and no longer inherit the island's packing origin.
+* Each layer carries `stepU`/`stepV`/`scale`, atlas rectangle, opacity and blend mode plus the
+  **planar** flag and `offsetU`/`offsetV`. Skeleton layers sample the flow **texture array** slice
+  named by `a_patternFlow` (each connected object owns its own solved map); planar layers use
+  `patternLocalUv * worldSpan` (falling back to the packed UV for old exports), so badges stay rigid
+  and no longer inherit the island's packing origin.
 * The atlas is sampled at LOD 0 with nearest filtering: its channels are palette indices
   (`R/G` = the two colours, `B` = blend, `A` = coverage), so mip-mapping would average unrelated
   colours. At distance the shader fades to `palette[dominantIndex] * averageCoverage`.
@@ -109,9 +112,9 @@ pattern.updatePalette(2, oilPalette);            // one 256-wide row
   mesh bounds/hitboxes keep the pattern-free silhouette
   (`MeshExport.excludedMotifTriangles` reports the count; skin and colour tables are compacted to
   match).
-* Authoring side and the exact JSON fields: the editor's `export/README.md` (JSON **version 12**:
-  `"patternUv"`, optional `"patternLocalUv"`, `"pattern"` with `layers`/`flowFields`,
-  `patterns_atlas.png`, mask and flow maps).
+* Authoring side and the exact JSON fields: the editor's `export/README.md` (JSON **version 14**:
+  `"patternUv"`, optional `"patternLocalUv"`, `"patternFlow"`, `"pattern"` with
+  `layers`/`flowFields`/`flowCount`/`flowSize`/`coordRange`, `patterns_atlas.png`, mask and flow maps).
 
 
 ### CPU pose blending (crossfading animations)

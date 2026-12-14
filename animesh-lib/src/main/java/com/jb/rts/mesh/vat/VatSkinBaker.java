@@ -113,6 +113,20 @@ public final class VatSkinBaker {
                                        ColorPalette palette, boolean[] stepVertices,
                                        float[] uvs, float[] patternUvs,
                                        float[] patternLocalUvs) {
+        return meshData(bindPose, skin, palette, stepVertices, uvs, patternUvs,
+            patternLocalUvs, null);
+    }
+
+    /**
+     * Full form with the version-14 per-object flow index table.
+     *
+     * @param patternFlow {@code a_patternFlow} indices (1 float per expanded vertex), or
+     *                    {@code null} for a v12/v13 export
+     */
+    public static VatMeshData meshData(BlendableMesh bindPose, MeshSkin skin,
+                                       ColorPalette palette, boolean[] stepVertices,
+                                       float[] uvs, float[] patternUvs,
+                                       float[] patternLocalUvs, float[] patternFlow) {
         if (bindPose == null || skin == null) {
             throw new IllegalArgumentException("bindPose and skin must not be null.");
         }
@@ -133,9 +147,11 @@ public final class VatSkinBaker {
             ? patternUvs : null;
         float[] resolvedLocalUvs = patternLocalUvs != null && patternLocalUvs.length > 0
             ? patternLocalUvs : null;
+        float[] resolvedPatternFlow = patternFlow != null && patternFlow.length > 0
+            ? patternFlow : null;
         return new VatMeshData(positions, colors, skin.boneIds, skin.weights,
             skin.sourceVertex, skin.boneNames, stepVertices, resolvedUvs,
-            bindPose.colorIndices, resolvedPatternUvs, resolvedLocalUvs);
+            bindPose.colorIndices, resolvedPatternUvs, resolvedLocalUvs, resolvedPatternFlow);
     }
 
     /** Expands one 2D clip into the 16-float texture layout of {@link VatFormat}. */

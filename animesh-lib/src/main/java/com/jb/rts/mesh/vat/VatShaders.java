@@ -102,6 +102,11 @@ public final class VatShaders {
      * where the object's island was packed.
      */
     public static final String ATTR_PATTERN_LOCAL_UV = "a_patternLocalUv";
+    /**
+     * Optional per-vertex flow texture-array index (version 14). Selects the object's own
+     * coordinate map, so each shape has an independent field.
+     */
+    public static final String ATTR_PATTERN_FLOW = "a_patternFlow";
     /** Per-instance 32-bit layer mask; bit {@code n} enables the layer with that stable bit. */
     public static final String ATTR_INSTANCE_PATTERN_MASK = "a_instancePatternMask";
     /** Per-instance palette row (float attribute, divisor 1; 0 = default palette). */
@@ -143,6 +148,8 @@ public final class VatShaders {
 
     /** {@code 1.0} when the batch has pattern assets and the layer loop may run. */
     public static final String UNIFORM_HAS_PATTERN_DATA = "u_hasPatternData";
+    /** {@code 1.0} when {@code a_patternFlow} selects the flow slice (version 14 exports). */
+    public static final String UNIFORM_HAS_PATTERN_FLOW = "u_hasPatternFlow";
     /** Number of active layers in the uniform arrays ({@code 0..16}). */
     public static final String UNIFORM_PATTERN_LAYER_COUNT = "u_patternLayerCount";
     /** Mesh units covered by the packed UV square (planar layers). */
@@ -157,14 +164,8 @@ public final class VatShaders {
     public static final String UNIFORM_PATTERN_ATLAS = "u_patternAtlas";
     /** Coverage masks, one array slice per layer, texture unit 6. */
     public static final String UNIFORM_PATTERN_MASKS = "u_patternMasks";
-    /** Flow-coordinate map 0, texture unit 7. */
-    public static final String UNIFORM_PATTERN_FLOW_0 = "u_patternFlow0";
-    /** Flow-coordinate map 1, texture unit 8. */
-    public static final String UNIFORM_PATTERN_FLOW_1 = "u_patternFlow1";
-    /** Flow-coordinate map 2, texture unit 9. */
-    public static final String UNIFORM_PATTERN_FLOW_2 = "u_patternFlow2";
-    /** Flow-coordinate map 3, texture unit 10. */
-    public static final String UNIFORM_PATTERN_FLOW_3 = "u_patternFlow3";
+    /** One flow-coordinate array slice per connected object, texture unit 7. */
+    public static final String UNIFORM_PATTERN_FLOW = "u_patternFlow";
     /** 256-wide palette texture with one row per palette variant, texture unit 11. */
     public static final String UNIFORM_PATTERN_PALETTE = "u_patternPalette";
     /** Maximum layers the fragment shader can draw (the instance mask still has 32 bits). */
@@ -342,14 +343,9 @@ public final class VatShaders {
             .replace("__PATTERN_MASKS_UNIFORM__",
                 samplerArray(esProfile, UNIFORM_PATTERN_MASKS,
                     "coverage masks, one array slice per layer"))
-            .replace("__PATTERN_FLOW0_UNIFORM__",
-                sampler(esProfile, UNIFORM_PATTERN_FLOW_0, "baked flow coordinates 0"))
-            .replace("__PATTERN_FLOW1_UNIFORM__",
-                sampler(esProfile, UNIFORM_PATTERN_FLOW_1, "baked flow coordinates 1"))
-            .replace("__PATTERN_FLOW2_UNIFORM__",
-                sampler(esProfile, UNIFORM_PATTERN_FLOW_2, "baked flow coordinates 2"))
-            .replace("__PATTERN_FLOW3_UNIFORM__",
-                sampler(esProfile, UNIFORM_PATTERN_FLOW_3, "baked flow coordinates 3"))
+            .replace("__PATTERN_FLOW_UNIFORM__",
+                samplerArray(esProfile, UNIFORM_PATTERN_FLOW,
+                    "baked flow coordinates, one array slice per object"))
             .replace("__PATTERN_PALETTE_UNIFORM__",
                 sampler(esProfile, UNIFORM_PATTERN_PALETTE, "256-wide pattern palette")));
     }

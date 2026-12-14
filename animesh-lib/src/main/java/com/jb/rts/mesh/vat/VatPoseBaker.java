@@ -235,6 +235,21 @@ public final class VatPoseBaker {
                               float[] frameTimes, boolean[] stepVertices, boolean[] stepFrames,
                               float[] uvs, float[] patternUvs, float[] patternLocalUvs,
                               Limits limits) {
+        return bake(animationName, poses, palette, fps, looping, frameTimes, stepVertices,
+            stepFrames, uvs, patternUvs, patternLocalUvs, null, limits);
+    }
+
+    /**
+     * Full form with the version-14 per-object flow index table.
+     *
+     * @param patternFlow {@code a_patternFlow} indices (1 float per expanded vertex), or
+     *                    {@code null} for a v12/v13 export
+     */
+    public static Result bake(String animationName, List<BlendableMesh> poses,
+                              ColorPalette palette, float fps, boolean looping,
+                              float[] frameTimes, boolean[] stepVertices, boolean[] stepFrames,
+                              float[] uvs, float[] patternUvs, float[] patternLocalUvs,
+                              float[] patternFlow, Limits limits) {
         if (limits == null) {
             throw new IllegalArgumentException("limits cannot be null.");
         }
@@ -306,7 +321,7 @@ public final class VatPoseBaker {
 
         VatMeshData meshData = new VatMeshData(positions, colors, boneIds, weights, null, boneNames,
             stepVertices, uvs != null && uvs.length > 0 ? uvs : null, bind.colorIndices,
-            patternUvs, patternLocalUvs);
+            patternUvs, patternLocalUvs, patternFlow);
         VatAnimationData animationData = new VatAnimationData(
             animationName, vertexCount, frameCount, fps, looping, frameTimes, matrices,
             vertexCount, frameColors, stepFrames, frameColorIndices);

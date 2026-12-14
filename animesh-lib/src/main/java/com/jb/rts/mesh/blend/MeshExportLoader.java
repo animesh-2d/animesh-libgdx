@@ -308,7 +308,8 @@ public final class MeshExportLoader {
             readUvs(root, sharedRefs, sharedCount, e),
             PatternSetInfo.fromJson(root.get("pattern")),
             readPatternUvs(root, sharedRefs, sharedCount, e),
-            readPatternLocalUvs(root, sharedRefs, sharedCount, e));
+            readPatternLocalUvs(root, sharedRefs, sharedCount, e),
+            readPatternFlow(root, sharedRefs, sharedCount, e));
     }
 
     /**
@@ -398,6 +399,28 @@ public final class MeshExportLoader {
             int source = sharedRefs.get(i);
             expanded[i * 2]     = shared[source * 2];
             expanded[i * 2 + 1] = shared[source * 2 + 1];
+        }
+        return expanded;
+    }
+
+    /**
+     * Expands the version-14 {@code "patternFlow"} array (one index per <em>shared</em> vertex) to
+     * the per-corner layout. Missing/empty means a v12/v13 export; a present array must match the
+     * shared vertex count.
+     */
+    private static float[] readPatternFlow(JsonValue root, List<Short> sharedRefs,
+                                           int sharedCount, int expandedCount) {
+        JsonValue node = root.get("patternFlow");
+        if (node == null || node.size == 0) return new float[0];
+        requireSize(node, sharedCount, "patternFlow");
+        float[] shared = new float[sharedCount * MeshExport.PATTERN_FLOW_FLOATS];
+        for (int i = 0; i < sharedCount; i++) {
+            shared[i] = node.get(i).asFloat();
+        }
+        float[] expanded = new float[expandedCount * MeshExport.PATTERN_FLOW_FLOATS];
+        for (int i = 0; i < expandedCount; i++) {
+            int source = sharedRefs.get(i);
+            expanded[i] = shared[source];
         }
         return expanded;
     }

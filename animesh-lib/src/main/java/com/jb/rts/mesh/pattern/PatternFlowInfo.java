@@ -33,7 +33,8 @@ public record PatternFlowInfo(
 
     public PatternFlowInfo {
         if (index < 0 || index >= PatternLayerInfo.MAX_FLOW_FIELDS) {
-            throw new IllegalArgumentException("flow field index must be 0..3, was " + index);
+            throw new IllegalArgumentException("flow field index must be 0.."
+                + (PatternLayerInfo.MAX_FLOW_FIELDS - 1) + ", was " + index);
         }
         width = Math.max(1, width);
         height = Math.max(1, height);

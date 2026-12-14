@@ -24,6 +24,8 @@ public final class PatternSetInfo {
     private final String atlasFile;
     private final PatternLayerInfo[] layers;
     private final PatternFlowInfo[] flowFields;
+    private final int version;
+    private final int flowSize;
 
     /**
      * Creates a validated set.
@@ -33,10 +35,20 @@ public final class PatternSetInfo {
      * @param atlasSize  palette-index atlas edge in texels
      * @param atlasFile  atlas PNG beside the export
      * @param layers     draw order, bottom to top (at most 32)
-     * @param flowFields at most four, each with a unique index
+     * @param flowFields one per connected object in version 14 (pre-14: at most four)
      */
     public PatternSetInfo(int maskSize, float worldSpan, int atlasSize, String atlasFile,
                           PatternLayerInfo[] layers, PatternFlowInfo[] flowFields) {
+        this(maskSize, worldSpan, atlasSize, atlasFile, layers, flowFields, 12, 0);
+    }
+
+    /**
+     * Full form including the export version and the flow-map edge. Version 14 selects the flow
+     * per vertex ({@code a_patternFlow}); older exports selected it per layer.
+     */
+    public PatternSetInfo(int maskSize, float worldSpan, int atlasSize, String atlasFile,
+                          PatternLayerInfo[] layers, PatternFlowInfo[] flowFields,
+                          int version, int flowSize) {
         if (maskSize < 16 || maskSize > 4096) {
             throw new IllegalArgumentException("maskSize must be 16..4096, was " + maskSize);
         }
@@ -74,16 +86,17 @@ public final class PatternSetInfo {
             throw new IllegalArgumentException("A pattern set holds at most "
                 + PatternLayerInfo.MAX_FLOW_FIELDS + " flow fields, was " + flowCopy.length);
         }
-        int usedFlows = 0;
+        boolean[] usedFlows = new boolean[Math.max(1, PatternLayerInfo.MAX_FLOW_FIELDS)];
         for (PatternFlowInfo flow : flowCopy) {
             if (flow == null) throw new IllegalArgumentException("flow field must not be null");
-            int bit = 1 << flow.index();
-            if ((usedFlows & bit) != 0) {
+            if (usedFlows[flow.index()]) {
                 throw new IllegalArgumentException("duplicate flow field index " + flow.index());
             }
-            usedFlows |= bit;
+            usedFlows[flow.index()] = true;
         }
         this.flowFields = flowCopy;
+        this.version = Math.max(0, version);
+        this.flowSize = flowSize > 0 ? flowSize : 128;
 
         // A skeleton layer samples its flow map; a missing field would otherwise sample the
         // neutral fallback and silently paint a different marking. Planar layers do not use the
@@ -134,7 +147,9 @@ public final class PatternSetInfo {
             node.getInt("atlasSize", 2048),
             node.getString("atlasFile", "patterns_atlas.png"),
             layers,
-            flows);
+            flows,
+            node.getInt("version", 12),
+            node.getInt("flowSize", 0));
     }
 
     /** Square edge of every coverage mask. */
@@ -170,6 +185,26 @@ public final class PatternSetInfo {
     /** Flow fields in document order. Do not modify the returned array. */
     public PatternFlowInfo[] flowFields() {
         return flowFields;
+    }
+
+    /** Export version that produced this block ({@code 12} when the field is absent). */
+    public int version() {
+        return version;
+    }
+
+    /**
+     * True when the flow is selected per vertex ({@code a_patternFlow}, version 14+): one map per
+     * connected object and one shared {@code coordRange}. Older exports select it per layer.
+     */
+    public boolean perObjectFlow() {
+        // A pre-14 export addresses at most four shared fields; more than that can only be the
+        // per-object list, even when a hand-written JSON omits "version".
+        return version >= 14 || flowFields.length > 4;
+    }
+
+    /** Edge of the square flow-coordinate maps, or {@code 0} when the export does not say. */
+    public int flowSize() {
+        return flowSize > 0 ? flowSize : 128;
     }
 
     /** Layer with the stable instance bit, or {@code null}. */

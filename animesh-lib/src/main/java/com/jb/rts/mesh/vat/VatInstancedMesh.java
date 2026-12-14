@@ -146,6 +146,11 @@ public final class VatInstancedMesh implements Disposable {
      */
     private final int patternLocalUvVboHandle;
     /**
+     * Optional static per-vertex flow-array index buffer ({@code a_patternFlow}, version 14);
+     * {@code 0} for a v12/v13 bake.
+     */
+    private final int patternFlowVboHandle;
+    /**
      * Streaming per-instance 32-bit layer mask ({@code GL_UNSIGNED_INT}, one value per instance);
      * always allocated, because every instance needs a defined mask (0 = no layers).
      */
@@ -186,6 +191,8 @@ public final class VatInstancedMesh implements Disposable {
     private final int locPatternUv;
     /** Location of the optional island-local planar UV attribute. */
     private final int locPatternLocalUv;
+    /** Location of the optional per-object flow index attribute (version 14). */
+    private final int locPatternFlow;
     /** Location of the integer per-instance mask attribute. */
     private final int locPatternMask;
     /** Location of the per-instance palette-row attribute. */
@@ -288,6 +295,11 @@ public final class VatInstancedMesh implements Disposable {
             throw new IllegalStateException("VAT shader does not declare attribute '"
                 + VatShaders.ATTR_PATTERN_LOCAL_UV + "'. Log:\n" + shader.getLog());
         }
+        locPatternFlow = shader.getAttributeLocation(VatShaders.ATTR_PATTERN_FLOW);
+        if (meshData.hasPatternFlow() && locPatternFlow < 0) {
+            throw new IllegalStateException("VAT shader does not declare attribute '"
+                + VatShaders.ATTR_PATTERN_FLOW + "'. Log:\n" + shader.getLog());
+        }
         locPatternMask = requiredAttribute(VatShaders.ATTR_INSTANCE_PATTERN_MASK);
         locPaletteRow = requiredAttribute(VatShaders.ATTR_INSTANCE_PALETTE_ROW);
 
@@ -334,6 +346,8 @@ public final class VatInstancedMesh implements Disposable {
             ? createStaticBuffer(meshData.patternUvs()) : 0;
         patternLocalUvVboHandle = locPatternLocalUv >= 0 && meshData.hasPatternLocalUvs()
             ? createStaticBuffer(meshData.patternLocalUvs()) : 0;
+        patternFlowVboHandle = locPatternFlow >= 0 && meshData.hasPatternFlow()
+            ? createStaticBuffer(meshData.patternFlow()) : 0;
 
         // ---- VAO: static attributes + per-instance attributes -------------------
         IntBuffer vaoHandleBuffer = BufferUtils.newIntBuffer(1);
@@ -370,6 +384,8 @@ public final class VatInstancedMesh implements Disposable {
         // a patterned mesh nobody configured then looks exactly like an unpainted one.
         shader.setUniformf(VatShaders.UNIFORM_HAS_PATTERN_DATA, 0f);
         shader.setUniformi(VatShaders.UNIFORM_PATTERN_LAYER_COUNT, 0);
+        shader.setUniformf(VatShaders.UNIFORM_HAS_PATTERN_FLOW,
+            meshData.hasPatternFlow() ? 1f : 0f);
         shader.setUniformf(VatShaders.UNIFORM_HAS_PATTERN_LOCAL_UV,
             meshData.hasPatternLocalUvs() ? 1f : 0f);
         // Diagnostic body mask: bind-pose bounds for the normalisation plus the default state
@@ -500,6 +516,15 @@ public final class VatInstancedMesh implements Disposable {
             Gdx.gl.glVertexAttribPointer(locPatternLocalUv,
                 VatFormat.PATTERN_LOCAL_FLOATS_PER_VERTEX, GL20.GL_FLOAT, false, 0, 0);
             Gdx.gl30.glVertexAttribDivisor(locPatternLocalUv, 0);
+        }
+
+        // Version-14 per-object flow index, one float per vertex (divisor 0).
+        if (patternFlowVboHandle != 0) {
+            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, patternFlowVboHandle);
+            Gdx.gl.glEnableVertexAttribArray(locPatternFlow);
+            Gdx.gl.glVertexAttribPointer(locPatternFlow,
+                VatFormat.PATTERN_FLOW_FLOATS_PER_VERTEX, GL20.GL_FLOAT, false, 0, 0);
+            Gdx.gl30.glVertexAttribDivisor(locPatternFlow, 0);
         }
 
         // Integer per-instance mask: glVertexAttribIPointer (not Pointer) keeps all 32 bits.
@@ -1001,6 +1026,7 @@ public final class VatInstancedMesh implements Disposable {
             VatShaders.ATTR_POSITION, VatShaders.ATTR_COLOR,
             VatShaders.ATTR_BONE_IDS, VatShaders.ATTR_WEIGHTS,
             VatShaders.ATTR_TEXCOORD, VatShaders.ATTR_PATTERN_UV,
+            VatShaders.ATTR_PATTERN_LOCAL_UV, VatShaders.ATTR_PATTERN_FLOW,
             VatShaders.ATTR_INSTANCE_POS, VatShaders.ATTR_INSTANCE_FRAME,
             VatShaders.ATTR_INSTANCE_ROT, VatShaders.ATTR_INSTANCE_SCALE,
             VatShaders.ATTR_INSTANCE_TINT, VatShaders.ATTR_INSTANCE_PATTERN_MASK
@@ -1060,6 +1086,11 @@ public final class VatInstancedMesh implements Disposable {
             IntBuffer patternLocalUv = BufferUtils.newIntBuffer(1);
             patternLocalUv.put(0, patternLocalUvVboHandle);
             Gdx.gl.glDeleteBuffers(1, patternLocalUv);
+        }
+        if (patternFlowVboHandle != 0) {
+            IntBuffer patternFlow = BufferUtils.newIntBuffer(1);
+            patternFlow.put(0, patternFlowVboHandle);
+            Gdx.gl.glDeleteBuffers(1, patternFlow);
         }
         IntBuffer maskVbo = BufferUtils.newIntBuffer(1);
         maskVbo.put(0, patternMaskVboHandle);

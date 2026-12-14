@@ -19,6 +19,9 @@ in vec2  a_patternUv;
 // Optional island-local planar UV. Planar layers use this instead of the packed UV so the
 // lattice phase is independent of the object's packed island position.
 in vec2  a_patternLocalUv;
+// Version-14 per-object flow index: selects the object's own slice in the flow texture array.
+// An absent buffer leaves the generic input at 0 (the first object's map).
+in float a_patternFlow;
 
 // ---- per-instance stream (updated every frame) ------------------------------
 in vec2  a_instancePos;     // world position of this entity
@@ -62,6 +65,8 @@ out vec2 v_uv;
 out vec2 v_localPos;
 out vec2 v_patternUv;
 out vec2 v_patternLocalUv;
+// Flat: every corner of a triangle belongs to the same object, so the index never interpolates.
+flat out float v_patternFlow;
 // Integer varyings must be flat: the per-instance mask is constant across the whole triangle.
 flat out uint v_instancePatternMask;
 // Palette row is also per-instance; pass it as a flat integer so no row is interpolated.
@@ -137,6 +142,7 @@ void main() {
     v_localPos = a_position.xy;
     v_patternUv = a_patternUv;
     v_patternLocalUv = a_patternLocalUv;
+    v_patternFlow = a_patternFlow;
     v_instancePatternMask = a_instancePatternMask;
     v_instancePaletteRow = int(a_instancePaletteRow + 0.5);
 

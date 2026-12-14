@@ -42,8 +42,12 @@ public record PatternLayerInfo(
     /** Maximum layers representable by one 32-bit instance mask. */
     public static final int MAX_LAYERS = 32;
 
-    /** Maximum flow fields in the editor's {@code PatternSet}. */
-    public static final int MAX_FLOW_FIELDS = 4;
+    /**
+     * Maximum flow fields an export may address. Version 14 owns one field per connected object,
+     * so this matches {@code PatternSurfaceLayout.MAX_FLOW_FIELDS}; the layer's
+     * {@link #flowIndex()} is a pre-14 leftover and stays within this range.
+     */
+    public static final int MAX_FLOW_FIELDS = 64;
 
     /**
      * Smallest/largest motif scale. {@link #MAX_SCALE} must stay in sync with the shader's
@@ -68,7 +72,8 @@ public record PatternLayerInfo(
         }
         if (flowIndex < 0 || flowIndex >= MAX_FLOW_FIELDS) {
             throw new IllegalArgumentException(
-                "pattern layer flow index must be 0..3, was " + flowIndex);
+                "pattern layer flow index must be 0.." + (MAX_FLOW_FIELDS - 1)
+                    + ", was " + flowIndex);
         }
         name = name != null ? name : "";
         maskFile = maskFile != null ? maskFile : "";

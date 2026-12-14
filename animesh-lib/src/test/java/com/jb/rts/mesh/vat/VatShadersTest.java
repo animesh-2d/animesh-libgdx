@@ -76,8 +76,14 @@ class VatShadersTest {
                 label + ": the palette-index atlas sampler is missing");
             assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_MASKS),
                 label + ": the mask texture array is missing");
-            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_FLOW_0),
-                label + ": the flow-coordinate sampler is missing");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_FLOW),
+                label + ": the flow-coordinate texture array is missing");
+            assertTrue(fragment.contains("sampler2DArray " + VatShaders.UNIFORM_PATTERN_FLOW),
+                label + ": the per-object flow must be a texture array (v14)");
+            assertTrue(fragment.contains("flat in float v_patternFlow;"),
+                label + ": the fragment stage needs the per-object flow index");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_HAS_PATTERN_FLOW),
+                label + ": a pre-14 export keeps its per-layer flow index");
             assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_PALETTE),
                 label + ": the palette lookup sampler is missing");
             assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_PALETTE_ROWS),
@@ -357,9 +363,7 @@ class VatShadersTest {
                 label + ": the vertex stage must not declare the model texture");
 
             String[] fragmentSamplers = {
-                VatShaders.UNIFORM_PATTERN_ATLAS, VatShaders.UNIFORM_PATTERN_FLOW_0,
-                VatShaders.UNIFORM_PATTERN_FLOW_1, VatShaders.UNIFORM_PATTERN_FLOW_2,
-                VatShaders.UNIFORM_PATTERN_FLOW_3, VatShaders.UNIFORM_PATTERN_PALETTE
+                VatShaders.UNIFORM_PATTERN_ATLAS, VatShaders.UNIFORM_PATTERN_PALETTE
             };
             for (String sampler : fragmentSamplers) {
                 assertTrue(count(fragment, "sampler2D " + sampler + ";") == 1,
@@ -367,6 +371,9 @@ class VatShadersTest {
                 assertTrue(count(vertex, "sampler2D " + sampler + ";") == 0,
                     label + ": the vertex stage must not declare '" + sampler + "'");
             }
+            assertTrue(count(fragment, "sampler2DArray " + VatShaders.UNIFORM_PATTERN_FLOW
+                    + ";") == 1,
+                label + ": the per-object flow array must be declared once");
             assertTrue(count(fragment, "sampler2DArray " + VatShaders.UNIFORM_PATTERN_MASKS
                     + ";") == 1,
                 label + ": the mask texture array must be declared once");

@@ -295,21 +295,22 @@ owned paints the boosted team colour over the *same* mask. `VatShadersTest` chec
 contract for both dialects (varying captured before skinning, `fwidth` AA, skippable block).
 
 
-## 3e. Authored surface patterns (version 12: UV + layer mask)
+## 3e. Authored surface patterns (version 14: per-object flow + layer mask)
 
 The gameplay counterpart of 3d: the **editor authors** the markings as layers of a palette-index
 atlas, coverage masks and baked flow coordinates. The runtime draws them through the dedicated
-`a_patternUv` + optional `a_patternLocalUv` attributes and a **32-bit per-instance mask**; no
-pattern bones exist any more.
+`a_patternUv` + optional `a_patternLocalUv` + `a_patternFlow` attributes and a **32-bit per-instance
+mask**; no pattern bones exist any more.
 
 | Layer | Where it lives |
 |---|---|
 | pattern UV | `VatMeshData.patternUvs()` — one `vec2` per **expanded** vertex (`a_patternUv`, its own static VBO) |
 | planar local UV | `VatMeshData.patternLocalUvs()` — optional additive `a_patternLocalUv` VBO (two floats per expanded vertex) |
+| flow index | `VatMeshData.patternFlow()` — optional additive `a_patternFlow` VBO (one float per expanded vertex, `PAT4`); selects the object's flow slice |
 | layer selection | `a_instancePatternMask` — one `GL_UNSIGNED_INT` per instance (`glVertexAttribIPointer`, bit *n* = layer bit *n*) |
 | palette row | `a_instancePaletteRow` — one float per instance (divisor 1) into a 256-wide × N-row palette texture |
-| textures | `VatPatternAssets`: `patterns_atlas.png` (R/G indices, B blend, A coverage), `TextureArray` of masks, up to four flow-coordinate maps, 256×4 palette |
-| metadata | `PatternSetInfo` (`PatternLayerInfo` + `PatternFlowInfo`), parsed from JSON v13 or the `.pattern.json` sidecar of a `.vat` |
+| textures | `VatPatternAssets`: `patterns_atlas.png` (R/G indices, B blend, A coverage), `TextureArray` of masks, **one `TextureArray` of flow maps (one slice per connected object)**, 256×4 palette |
+| metadata | `PatternSetInfo` (`PatternLayerInfo` + `PatternFlowInfo`), parsed from JSON v14 or the `.pattern.json` sidecar of a `.vat` |
 
 ```java
 VatPatternAssets pattern = VatPatternAssets.load(exportJson); // or the .pattern.json sidecar
@@ -323,8 +324,11 @@ batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
   chain would average unrelated colours. Coverage masks and 16-bit flow maps use linear filtering
   (continuous fields). Once the screen-space footprint exceeds a few atlas texels, the shader
   fades to `palette[dominantIndex] * averageCoverage` instead of aliasing.
-- A **planar** layer uses `patternLocalUv * worldSpan + offset`; a skeleton layer decodes
-  `pattern_flow_coord_<i>.png` with `coordRange` and then applies `offsetU`/`offsetV`. Both paths
+- A **planar** layer uses `patternLocalUv * worldSpan + offset`; a skeleton layer samples the flow
+  **texture array** slice named by `a_patternFlow` (`pattern_flow_coord_<i>.png`) and decodes it with
+  the pattern-wide `coordRange`, then applies `offsetU`/`offsetV`. Every connected object owns its
+  own field (its own map, solved per island), so a thin ear or spike follows its own direction
+  instead of a neighbouring shape's. Both paths
   feed the same brick lattice (`stepU`, `stepV`, `scale`, `stagger`, `baseAngle`, `fanAngle`,
   `jitterAngle`). `stepU`/`stepV` are independent repeat distances (across/along the flow), so
   motifs can be packed tighter on one axis only. `scale` decouples the stamp size from the cell:
@@ -332,10 +336,11 @@ batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
   composite source-over inside the layer. `scale <= 1` evaluates a single cell (one atlas lookup);
   larger stamps add the `3x3` neighbourhood, which is exact for the whole `0.25..3.0` range
   (`PatternLayerInfo.MAX_SCALE`). Exports before v13 only carry `step`, which fills both axes.
-  Legacy v12 exports without the local channel fall back to the packed UV.
-- Both pattern vertex streams are optional and independent of the model texture UV stream. An older
-  `.vat` file loads unchanged; its legacy `PAT1` single-coverage block is skipped. A mesh with no
-  UVs keeps the exact previous 40-byte vertex layout.
+  Legacy v12/v13 exports have no `PAT4` block, so `a_patternFlow` stays 0 and the shader samples the
+  first flow map exactly like the old single-field contract.
+- All three pattern vertex streams are optional and independent of the model texture UV stream. An
+  older `.vat` file loads unchanged; its legacy `PAT1` single-coverage block is skipped. A mesh with
+  no UVs keeps the exact previous 40-byte vertex layout.
 - The fragment shader draws at most **16 layers** (`VatShaders.MAX_PATTERN_LAYERS`); the mask still
   addresses all 32 stable bits. Loading a pattern with more drawn layers is an explicit error rather
   than silently dropping markings.
@@ -346,15 +351,16 @@ batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
   drops its triangles from the loaded topology (and compacts the per-corner skin/colour tables), so
   the shader paints the motif **once** and the mesh bounds/hitboxes stay the pattern-free
   silhouette. `MeshExport.excludedMotifTriangles` reports the count; the player logs it.
-- Authoring, JSON field names (version 13) and the sidecar PNG contract: the editor repository's
+- Authoring, JSON field names (version 14) and the sidecar PNG contract: the editor repository's
   `export/README.md` and `PatternSurfaceLayout`.
 
-Guarded by `PatternSetInfoTest`, `MeshExportPatternTest`, `MeshExportMotifTest` (motif objects are
+Guarded by `PatternSetInfoTest` (v14 per-object detection, sparse flow indices),
+`MeshExportPatternTest`, `MeshExportMotifTest` (motif objects are
 neither drawn nor included in the bounds; skin/colour tables compacted), `MeshExportMotifTest`'s VAT
 counterpart `VatMotifExclusionTest` (pose and skin bakes), `VatMeshDataPatternTest` (defensive copy,
-length/NaN handling, local planar channel), `VatFilePatternTest` (PAT2/PAT3 round trip + legacy PAT1
-skip), `VatShadersTest` and the GL test `VatPatternGlTest` (real shader, mask bit, palette row,
-atlas paint).
+length/NaN handling, local planar channel, flow-index validation), `VatFilePatternTest`
+(PAT2/PAT3/PAT4 round trip + legacy PAT1 skip), `VatShadersTest` and the GL test `VatPatternGlTest`
+(real shader, mask bit, palette row, atlas paint).
 
 
 ## 4. Vertex shader (`VatShaders`)
