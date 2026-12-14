@@ -61,33 +61,52 @@ It is off by default and free when off:
 batch.setDebugPattern(VatShaders.PATTERN_OWNED);   // 0 = off, 1 = neutral, 2 = owned (team gold)
 ```
 
-### Surface patterns (team markings)
+### Surface patterns (version-12 layers)
 
-A mesh may carry an **authored** pattern channel: a per-vertex coverage mask in the mesh plus a
-tiled texture projected from the rest pose. It is data, not a shader trick, so a marking bends with
-the limb and can be recoloured per faction without re-baking:
+A painted mesh carries the dedicated per-vertex **pattern UV** stream (`a_patternUv`), the optional
+**island-local planar** stream (`a_patternLocalUv`) plus the version-12 layer metadata. The runtime
+loads the palette-index atlas, one coverage mask per layer, the flow-coordinate maps and a
+256-wide × 4-row palette texture into one shared, disposable `VatPatternAssets`; instances choose
+layers with a 32-bit mask and a palette row:
 
 ```java
-// meshData comes from a bake whose VatMeshData.hasPatterns() is true (the editor painted coverage)
-batch.setPatternTexture(myTile);                        // TextureWrap.Repeat, caller-owned
-batch.setPatternProjection(centreX, centreY, dirX, dirY, spacing);  // = the editor's Pattern bone
-batch.setPatternColor(0.9f, 0.2f, 0.2f);                // team colour (default white)
-batch.setPatternStrength(0.85f);                        // 0 hides it, 1 is full paint
+// JSON export: reads "pattern" and the sidecars next to it.
+// Baked .vat: pass the "<mesh>.pattern.json" sidecar written by the editor.
+VatPatternAssets pattern = VatPatternAssets.load(Gdx.files.internal("meshes/unit.pattern.json"));
 
-boolean active = batch.hasPattern();                    // tile set AND the mesh has coverage
+batch.setPatternAssets(pattern);                 // null switches the pattern off
+batch.setDefaultPatternMask(pattern.info().allLayerMask()); // handles bit 31 correctly
+batch.setDefaultPaletteRow(1);                   // 0 = authored palette, 1..3 = variants
+batch.add(x, y, frame, patternMask, paletteRow); // or select both per instance
+
+// live palette edit, no re-bake:
+pattern.updatePalette(editedPalette);            // row 0
+pattern.updatePalette(2, oilPalette);            // one 256-wide row
 ```
 
-* The coverage is `VatMeshData.patternWeights()` — one `0..1` value per expanded vertex, uploaded as
-  its **own** static VBO (`a_pattern`). A mesh without it keeps the exact old vertex layout, so old
-  `.vat` files and unpainted meshes are unchanged; an `a_pattern` of 0 stays invisible even with a
-  tile bound, which is what lets one tile serve a whole faction.
-* The tile is projected in **rest-pose space** with `spacing` mesh units per repeat; the shader relies
-  on `TextureWrap.Repeat` (never `fract()`), so a mesh authored in metres and one in millimetres work
-  with the same call. Everything is a uniform: no re-bake, no upload.
-* `setDebugPattern(...)` above is the *procedural* diagnostic for art direction — independent of this
-  channel, and it stays dormant when the mesh has no coverage.
-* Authoring side and the JSON field names: the editor's `export/README.md` (JSON **version 9**:
-  `"patternCoverage"`, `"patternSpacing"`, `"patternStrength"` plus the `PATTERN` bone).
+* `VatMeshData.patternUvs()` and `patternLocalUvs()` are two floats per expanded vertex, each
+  uploaded as its **own** optional VBO (`a_patternUv`, `a_patternLocalUv`). A mesh without them
+  keeps the old 40-byte vertex layout; older `.vat` files load unchanged (legacy `PAT1` skipped,
+  `PAT3` is additive).
+* `a_instancePatternMask` is a real **32-bit integer** attribute (`glVertexAttribIPointer`); bit
+  *n* enables the layer whose stable `bit` is *n*. The fragment shader draws at most 16 layers
+  (`VatShaders.MAX_PATTERN_LAYERS`); loading more is an explicit error, while all 32 mask bits
+  remain addressable.
+* `a_instancePaletteRow` is one float per instance (divisor 1). The shader clamps it into the
+  loaded palette rows and recolours the same index atlas per instance.
+* Each layer carries `step`, atlas rectangle, opacity and blend mode plus the version-12
+  **planar** flag and `offsetU`/`offsetV`. Skeleton layers sample the baked flow-coordinate map;
+  planar layers use `patternLocalUv * worldSpan` (falling back to the packed UV for old exports),
+  so badges stay rigid and no longer inherit the island's packing origin.
+* The atlas is sampled at LOD 0 with nearest filtering: its channels are palette indices
+  (`R/G` = the two colours, `B` = blend, `A` = coverage), so mip-mapping would average unrelated
+  colours. At distance the shader fades to `palette[dominantIndex] * averageCoverage`.
+* `setDebugPattern(...)` above is the independent **procedural** diagnostic; it is not the authored
+  pattern path.
+* Authoring side and the exact JSON fields: the editor's `export/README.md` (JSON **version 12**:
+  `"patternUv"`, optional `"patternLocalUv"`, `"pattern"` with `layers`/`flowFields`,
+  `patterns_atlas.png`, mask and flow maps).
+
 
 ### CPU pose blending (crossfading animations)
 
@@ -124,7 +143,8 @@ to the first.
 |--------|-----------------|
 | `VatInstancedMesh` (VBO, VAO, shader, bone/colour/step textures) | **you** — `dispose()` |
 | the model `Texture` passed to the constructor | **you** — one picture serves every batch of the export |
-| `MeshExport`, `VatMeshData`, `VatAnimationData` | nobody — plain Java data, garbage collected |
+| `VatPatternAssets` (atlas, masks, flows, palette) | **you** — `dispose()`; one instance serves every batch of the export |
+| `MeshExport`, `VatMeshData`, `VatAnimationData`, `PatternSetInfo` | nobody — plain Java data, garbage collected |
 
 Never create these objects inside `render()`: bake and upload once, then only call
 `begin()` / `add(...)` / `render(...)` per frame.
@@ -135,7 +155,8 @@ Never create these objects inside `render()`: bake and upload once, then only ca
 |---------|---------|
 | `com.jb.rts.mesh` | `MetricUnit` — the export's `measurement` unit (mm/cm/m/km ⇄ metres) |
 | `com.jb.rts.mesh.blend` | export loading (`MeshExportLoader`, `SkinExportParser`), the model (`MeshExport`, `BlendableMesh`, `ColorPalette`, `MeshSkin`, `MeshSkinClip`), the classic CPU pose blenders (`MeshBlender`, `MeshBlenderGroup`, `InstancedMeshBlenderGroup`) and animation control (`MeshAnimationClip`, `MeshBlendAnimator`, `UnitEntityBehaviour`) |
-| `com.jb.rts.mesh.vat` | the GPU pipeline: `VatFormat`, `VatMeshData`, `VatAnimationData`, `VatSkinBaker`, `VatPoseBaker`, `VatVertexOffsetBaker`, `VatAnimationBlender`, `VatInstancedMesh`, `VatFile` (+ the textures `VatBoneTexture`, `VatFrameColorTexture`, `VatStepTexture`, `VatFrameStepTexture`) |
+| `com.jb.rts.mesh.vat` | the GPU pipeline: `VatFormat`, `VatMeshData`, `VatAnimationData`, `VatSkinBaker`, `VatPoseBaker`, `VatVertexOffsetBaker`, `VatAnimationBlender`, `VatInstancedMesh`, `VatPatternAssets`, `VatFile` (+ the textures `VatBoneTexture`, `VatFrameColorTexture`, `VatStepTexture`, `VatFrameStepTexture`) |
+| `com.jb.rts.mesh.pattern` | version-12 pattern metadata: `PatternSetInfo`, `PatternLayerInfo`, `PatternFlowInfo`, `PatternBlend` (no GL types, safe in a headless loader) |
 
 The GLSL is **not** a Java string: it lives in `src/main/resources/com/jb/rts/mesh/vat/vat.vert`
 and `vat.frag`, packaged inside the jar. `VatShaders` only prepends the dialect header and fills the

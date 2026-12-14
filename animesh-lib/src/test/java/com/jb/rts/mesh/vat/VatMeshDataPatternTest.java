@@ -10,20 +10,23 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Protects the optional per-vertex <b>surface-pattern coverage</b> of {@link VatMeshData} — the
- * {@code 0..1} mask the fragment shader multiplies with the projected, tiled pattern texture.
+ * Protects the optional per-vertex <b>pattern UV</b> channel of {@link VatMeshData} — the
+ * dedicated {@code a_patternUv} pair the version-12 layer shader samples.
  *
  * <p>Two properties matter for the pipeline: an export <b>without</b> the channel must stay valid
- * (older {@code .vat} files, meshes never painted in the editor), and a value outside {@code 0..1}
- * must never reach the GPU — it would smear a marking across the whole mesh instead of failing
- * visibly in the editor.
+ * (older {@code .vat} files, meshes never painted in the editor), and a table must describe every
+ * expanded vertex, otherwise an atlas rectangle would be projected across arbitrary triangles.
  */
 class VatMeshDataPatternTest {
 
     /** One triangle = three expanded vertices. */
     private static final int VERTICES = 3;
 
-    private static VatMeshData meshData(float[] patternWeights) {
+    private static VatMeshData meshData(float[] patternUvs) {
+        return meshData(patternUvs, null);
+    }
+
+    private static VatMeshData meshData(float[] patternUvs, float[] patternLocalUvs) {
         int influences = VatFormat.INFLUENCES;
         float[] positions = new float[VERTICES * 3];
         float[] colors = new float[VERTICES * 4];
@@ -33,58 +36,76 @@ class VatMeshDataPatternTest {
             weights[v * influences] = 1f;
         }
         return new VatMeshData(positions, colors, boneIds, weights, null,
-                new String[]{"bone"}, null, null, null, patternWeights);
+                new String[]{"bone"}, null, null, null, patternUvs, patternLocalUvs);
     }
 
     @Test
-    void nullCoverageMeansNoPattern() {
+    void nullUvsMeansNoPattern() {
         VatMeshData data = meshData(null);
 
-        assertEquals(0, data.patternWeights().length, "no channel = an empty table");
-        assertFalse(data.hasPatterns(), "a mesh without coverage never reports patterns");
+        assertEquals(0, data.patternUvs().length, "no channel = an empty table");
+        assertFalse(data.hasPatternUvs(), "a mesh without UVs never reports patterns");
     }
 
     @Test
-    void emptyCoverageMeansNoPattern() {
+    void emptyUvsMeansNoPattern() {
         // What a loader produces for an export whose pattern section is absent.
         VatMeshData data = assertDoesNotThrow(() -> meshData(new float[0]),
                 "an empty table must be accepted as 'not painted'");
 
-        assertFalse(data.hasPatterns());
+        assertFalse(data.hasPatternUvs());
     }
 
     @Test
-    void fullCoverageIsKept() {
-        VatMeshData data = meshData(new float[]{0f, 0.5f, 1f});
+    void fullUvTableIsKept() {
+        VatMeshData data = meshData(new float[]{0f, 0f, 0.5f, 0.5f, 1f, 1f});
 
-        assertTrue(data.hasPatterns(), "one value per vertex is a complete channel");
-        assertArrayEquals(new float[]{0f, 0.5f, 1f}, data.patternWeights());
+        assertTrue(data.hasPatternUvs(), "two values per vertex is a complete channel");
+        assertArrayEquals(new float[]{0f, 0f, 0.5f, 0.5f, 1f, 1f}, data.patternUvs());
     }
 
     @Test
-    void coverageIsClampedToTheUnitRange() {
-        VatMeshData data = meshData(new float[]{1.5f, -0.25f, Float.NaN});
+    void nonFiniteComponentsBecomeZero() {
+        VatMeshData data = meshData(new float[]{Float.NaN, 0.25f, Float.POSITIVE_INFINITY, -1f,
+            0.5f, 0.75f});
 
-        float[] coverage = data.patternWeights();
-        assertEquals(1f, coverage[0], "over-painted coverage clamps to 1");
-        assertEquals(0f, coverage[1], "negative coverage clamps to 0");
-        assertEquals(0f, coverage[2], "a non-finite coverage becomes 'not painted'");
+        float[] uvs = data.patternUvs();
+        assertEquals(0f, uvs[0], "a non-finite UV must not reach the GPU");
+        assertEquals(0.25f, uvs[1]);
+        assertEquals(0f, uvs[2]);
+        assertEquals(-1f, uvs[3], "unset marker is preserved; the shader clamps it");
     }
 
     @Test
-    void coverageIsCopiedSoTheCallerCannotChangeItLater() {
-        float[] source = {0.25f, 0.5f, 0.75f};
+    void uvsAreCopiedSoTheCallerCannotChangeThemLater() {
+        float[] source = {0.25f, 0.5f, 0.75f, 0.1f, 0.2f, 0.3f};
         VatMeshData data = meshData(source);
 
         source[0] = 1f;
 
-        assertEquals(0.25f, data.patternWeights()[0],
+        assertEquals(0.25f, data.patternUvs()[0],
                 "the GPU data must not alias the caller's array");
     }
 
     @Test
-    void wrongLengthCoverageIsRejected() {
-        // Half a table would paint the wrong vertices — fail loudly instead.
-        assertThrows(IllegalArgumentException.class, () -> meshData(new float[]{1f, 0f}));
+    void localPlanarUvsAreOptionalAndComplete() {
+        VatMeshData data = meshData(new float[]{0f, 0f, 0.5f, 0.5f, 1f, 1f},
+            new float[]{0f, 0f, 0.25f, 0f, 0f, 0.5f});
+
+        assertTrue(data.hasPatternLocalUvs());
+        assertArrayEquals(new float[]{0f, 0f, 0.25f, 0f, 0f, 0.5f},
+            data.patternLocalUvs());
+        assertFalse(meshData(new float[]{0f, 0f, 0.5f, 0.5f, 1f, 1f}, null)
+            .hasPatternLocalUvs(), "legacy v12 exports have no local planar channel");
+        assertThrows(IllegalArgumentException.class,
+            () -> meshData(new float[]{0f, 0f, 0.5f, 0.5f, 1f, 1f}, new float[]{0f, 0f}),
+            "a partial local table must not reach the VBO");
+    }
+
+    @Test
+    void wrongLengthUvTableIsRejected() {
+        // Half a table would project the wrong atlas region — fail loudly instead.
+        assertThrows(IllegalArgumentException.class,
+            () -> meshData(new float[]{1f, 0f, 0.5f, 0.5f}));
     }
 }

@@ -41,7 +41,20 @@ public final class VatSkinBaker {
     /** Bakes the static mesh and one clip with a per-vertex attachment step mask. */
     public static Result bake(String animationName, BlendableMesh bindPose, MeshSkin skin,
                               MeshSkinClip clip, ColorPalette palette, boolean[] stepVertices) {
-        return new Result(meshData(bindPose, skin, palette, stepVertices),
+        return bake(animationName, bindPose, skin, clip, palette, stepVertices, null, null);
+    }
+
+    /**
+     * Bakes the static mesh and one clip with every optional static channel.
+     *
+     * @param stepVertices attachment mask, or {@code null}
+     * @param uvs          model texture UVs, or {@code null}
+     * @param patternUvs   version-12 {@code a_patternUv} pairs, or {@code null}
+     */
+    public static Result bake(String animationName, BlendableMesh bindPose, MeshSkin skin,
+                              MeshSkinClip clip, ColorPalette palette, boolean[] stepVertices,
+                              float[] uvs, float[] patternUvs) {
+        return new Result(meshData(bindPose, skin, palette, stepVertices, uvs, patternUvs),
             animation(animationName, skin, clip));
     }
 
@@ -74,6 +87,32 @@ public final class VatSkinBaker {
     public static VatMeshData meshData(BlendableMesh bindPose, MeshSkin skin,
                                        ColorPalette palette, boolean[] stepVertices,
                                        float[] uvs) {
+        return meshData(bindPose, skin, palette, stepVertices, uvs, null);
+    }
+
+    /**
+     * Builds the static half with every optional static channel.
+     *
+     * @param uvs        model texture UVs (2 floats per expanded vertex), or {@code null}
+     * @param patternUvs version-12 {@code a_patternUv} pairs (2 floats per expanded vertex), or
+     *                   {@code null}
+     */
+    public static VatMeshData meshData(BlendableMesh bindPose, MeshSkin skin,
+                                       ColorPalette palette, boolean[] stepVertices,
+                                       float[] uvs, float[] patternUvs) {
+        return meshData(bindPose, skin, palette, stepVertices, uvs, patternUvs, null);
+    }
+
+    /**
+     * Full form with the additive island-local planar UV table.
+     *
+     * @param patternLocalUvs island-local planar UVs (2 floats per expanded vertex), or
+     *                        {@code null}
+     */
+    public static VatMeshData meshData(BlendableMesh bindPose, MeshSkin skin,
+                                       ColorPalette palette, boolean[] stepVertices,
+                                       float[] uvs, float[] patternUvs,
+                                       float[] patternLocalUvs) {
         if (bindPose == null || skin == null) {
             throw new IllegalArgumentException("bindPose and skin must not be null.");
         }
@@ -90,9 +129,13 @@ public final class VatSkinBaker {
         float[] colors = VatPalette.resolve(bindPose, palette);
         // "no UV data" is an EMPTY array in MeshExport; VatMeshData treats null and empty alike.
         float[] resolvedUvs = uvs != null && uvs.length > 0 ? uvs : null;
+        float[] resolvedPatternUvs = patternUvs != null && patternUvs.length > 0
+            ? patternUvs : null;
+        float[] resolvedLocalUvs = patternLocalUvs != null && patternLocalUvs.length > 0
+            ? patternLocalUvs : null;
         return new VatMeshData(positions, colors, skin.boneIds, skin.weights,
             skin.sourceVertex, skin.boneNames, stepVertices, resolvedUvs,
-            bindPose.colorIndices);
+            bindPose.colorIndices, resolvedPatternUvs, resolvedLocalUvs);
     }
 
     /** Expands one 2D clip into the 16-float texture layout of {@link VatFormat}. */

@@ -3,6 +3,7 @@ package com.jb.rts.player.ui;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Stage;
+import com.badlogic.gdx.scenes.scene2d.ui.CheckBox;
 import com.badlogic.gdx.scenes.scene2d.ui.Label;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
 import com.badlogic.gdx.scenes.scene2d.ui.SelectBox;
@@ -12,6 +13,9 @@ import com.badlogic.gdx.scenes.scene2d.ui.TextField;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.utils.Align;
 import com.badlogic.gdx.utils.Array;
+import com.badlogic.gdx.utils.IntArray;
+import com.jb.rts.mesh.pattern.PatternLayerInfo;
+import com.jb.rts.mesh.pattern.PatternSetInfo;
 import com.jb.rts.player.InstanceField;
 import com.jb.rts.player.ScreenBackground;
 
@@ -87,6 +91,12 @@ public final class MeshPlayerControls extends ControlPanel {
          * @param color the live colour instance the picker edits
          */
         void paletteColorChanged(int index, Color color);
+
+        /** A version-12 pattern layer checkbox changed; {@code bit} is the layer's stable bit. */
+        void patternLayerToggled(int bit, boolean enabled);
+
+        /** The global pattern palette row changed (0 = default, 1..N = runtime variants). */
+        void patternPaletteRowChanged(int row);
     }
 
     /** Colour of the colour table's and the background block's note lines (muted, like hints). */
@@ -103,6 +113,12 @@ public final class MeshPlayerControls extends ControlPanel {
     private final Label countValue;
     /** Holds one {@code label | swatch | hex} row per palette colour; rebuilt per loaded export. */
     private final Table paletteTable;
+    /** One checkbox per version-12 pattern layer (rebuilt per loaded export). */
+    private final Table patternTable;
+    private final Label patternNote;
+    private final Array<CheckBox> patternChecks = new Array<>();
+    private final IntArray patternCheckBits = new IntArray();
+    private SelectBox<String> patternPaletteRowBox;
     /** Names the loaded background image (or says that the colour alone is the background). */
     private final Label backgroundNote;
 
@@ -199,6 +215,17 @@ public final class MeshPlayerControls extends ControlPanel {
         form().add(fsmSection).colspan(COLUMNS).growX();
         form().row();
 
+        header("Pattern");
+        patternTable = new Table(skin);
+        patternTable.top().left();
+        patternTable.defaults().left().pad(1f);
+        patternNote = label("");
+        patternNote.setColor(NOTE_COLOR);
+        patternNote.setWrap(true);
+        patternNote.setAlignment(Align.left);
+        form().add(patternNote).colspan(COLUMNS).growX().left().row();
+        form().add(patternTable).colspan(COLUMNS).growX().row();
+
         header("Colours");
         paletteTable = new Table(skin);
         paletteTable.top().left();
@@ -270,7 +297,92 @@ public final class MeshPlayerControls extends ControlPanel {
         paletteTable.invalidateHierarchy();
     }
 
-    /** Focuses the count field and selects its text, so typing replaces the current value. */
+    /**
+     * Rebuilds the <b>Pattern</b> block: one checkbox per version-12 layer (checked according to
+     * {@code mask}) and a single palette-row selector. Called after a load; a file without pattern
+     * layers shows a hint and no controls, so the panel never pretends a marking exists.
+     *
+     * @param info        pattern metadata, or {@code null} for a file without a pattern
+     * @param mask        currently enabled layer bits
+     * @param paletteRows number of palette rows in the pattern asset set
+     * @param paletteRow  selected global palette row
+     */
+    public void setPattern(PatternSetInfo info, int mask, int paletteRows, int paletteRow) {
+        patternTable.clearChildren();
+        patternChecks.clear();
+        patternCheckBits.clear();
+        patternPaletteRowBox = null;
+        if (info == null || !info.hasLayers()) {
+            patternNote.setText("  No version-12 surface pattern in this file.");
+            patternTable.invalidateHierarchy();
+            return;
+        }
+
+        patternNote.setText("  " + info.layerCount() + " layer(s) — tick to show, row tints all.");
+        refilling = true;
+        try {
+            for (PatternLayerInfo layer : info.layers()) {
+                final int bit = layer.bit();
+                String name = layer.name() != null && !layer.name().isBlank()
+                    ? layer.name() : "bit " + bit;
+                CheckBox box = checkBox(patternTable, "  " + name,
+                    (mask & (1 << bit)) != 0, enabled -> {
+                        if (refilling) return;
+                        listener.patternLayerToggled(bit, enabled);
+                    });
+                patternChecks.add(box);
+                patternCheckBits.add(bit);
+            }
+
+            Array<String> rows = new Array<>(paletteRows);
+            for (int i = 0; i < paletteRows; i++) {
+                rows.add(i == 0 ? "Row 0 (default)" : "Row " + i);
+            }
+            Label rowLabel = new Label("  Palette row", skin);
+            SelectBox<String> box = new SelectBox<>(skin);
+            box.setItems(rows);
+            box.setSelectedIndex(Math.max(0, Math.min(paletteRows - 1, paletteRow)));
+            box.addListener(new ChangeListener() {
+                @Override
+                public void changed(ChangeEvent event, Actor actor) {
+                    if (refilling) return;
+                    listener.patternPaletteRowChanged(box.getSelectedIndex());
+                }
+            });
+            patternPaletteRowBox = box;
+            patternTable.add(rowLabel).width(UiLayout.FORM_LABEL_WIDTH).left();
+            patternTable.add(box).width(UiLayout.FORM_WIDGET_WIDTH).left();
+            patternTable.row();
+        } finally {
+            refilling = false;
+        }
+        patternTable.invalidateHierarchy();
+    }
+
+    /** Mirrors the enabled layer bits into the checkboxes without firing the listener. */
+    public void setPatternMask(int mask) {
+        refilling = true;
+        try {
+            for (int i = 0; i < patternChecks.size; i++) {
+                int bit = patternCheckBits.get(i);
+                patternChecks.get(i).setChecked((mask & (1 << bit)) != 0);
+            }
+        } finally {
+            refilling = false;
+        }
+    }
+
+    /** Mirrors the selected palette row into the selector without firing the listener. */
+    public void setPatternPaletteRow(int row) {
+        if (patternPaletteRowBox == null) return;
+        refilling = true;
+        try {
+            patternPaletteRowBox.setSelectedIndex(
+                Math.max(0, Math.min(patternPaletteRowBox.getItems().size - 1, row)));
+        } finally {
+            refilling = false;
+        }
+    }
     public void focusInstanceCount() {
         Stage stage = getRoot().getStage();
         if (stage == null) return;

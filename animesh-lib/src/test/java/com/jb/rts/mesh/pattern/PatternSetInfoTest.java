@@ -1,0 +1,147 @@
+package com.jb.rts.mesh.pattern;
+
+import com.badlogic.gdx.utils.JsonReader;
+import com.badlogic.gdx.utils.JsonValue;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Parses and validates the version-12 {@code pattern} block without a GL context. */
+class PatternSetInfoTest {
+
+    private static final String JSON = """
+        {
+          "pattern": {
+            "maskSize": 1024,
+            "worldSpan": 64.5,
+            "atlasSize": 2048,
+            "atlasFile": "patterns_atlas.png",
+            "layers": [
+              {
+                "bit": 0, "name": "chip", "maskFile": "pattern_mask_0.png",
+                "flow": 0, "step": 12.5, "planar": false,
+                "offsetU": 1.25, "offsetV": 2.5, "stagger": 0.5,
+                "baseAngle": -180, "fanAngle": -90, "jitterAngle": 4,
+                "opacity": 0.8, "blend": "multiply",
+                "atlasRect": [0.1, 0.2, 0.3, 0.4],
+                "dominantIndex": 5, "averageCoverage": 0.75
+              },
+              {
+                "bit": 1, "name": "badge", "maskFile": "pattern_mask_1.png",
+                "flow": 0, "step": 0.1, "planar": true,
+                "atlasRect": [0.0, 0.0, 0.1, 0.1]
+              }
+            ],
+            "flowFields": [
+              { "index": 0, "width": 128, "height": 64,
+                "file": "pattern_flow_0.png", "coordFile": "pattern_flow_coord_0.png",
+                "coordRange": [-860.5, 1514.8, -632.9, 862.5] }
+            ]
+          }
+        }
+        """;
+
+    @Test
+    void parsesTheVersion12LayerContract() {
+        PatternSetInfo info = PatternSetInfo.fromJson(new JsonReader().parse(JSON).get("pattern"));
+
+        assertNotNull(info);
+        assertEquals(1024, info.maskSize());
+        assertEquals(64.5f, info.worldSpan(), 1e-6f);
+        assertEquals(2048, info.atlasSize());
+        assertEquals("patterns_atlas.png", info.atlasFile());
+        assertEquals(2, info.layerCount());
+
+        PatternLayerInfo chip = info.layerForBit(0);
+        assertNotNull(chip);
+        assertEquals("chip", chip.name());
+        assertEquals(12.5f, chip.step(), 1e-6f);
+        assertFalse(chip.planar());
+        assertEquals(1.25f, chip.offsetU(), 1e-6f);
+        assertEquals(2.5f, chip.offsetV(), 1e-6f);
+        assertEquals(PatternBlend.MULTIPLY, chip.blend());
+        assertEquals(0.3f, chip.atlasU1(), 1e-6f);
+        assertEquals(0.8f, chip.opacity(), 1e-6f);
+
+        PatternLayerInfo badge = info.layerForBit(1);
+        assertNotNull(badge);
+        assertTrue(badge.planar(), "planar survives the JSON round trip");
+        assertEquals(0.1f, badge.step(), 1e-6f);
+
+        PatternFlowInfo flow = info.flow(0);
+        assertNotNull(flow);
+        assertEquals(128, flow.width());
+        assertEquals(64, flow.height());
+        assertEquals(-860.5f, flow.minU(), 1e-6f);
+        assertEquals(862.5f, flow.maxV(), 1e-6f);
+    }
+
+    @Test
+    void absentOrEmptyPatternBlockMeansNoPattern() {
+        assertNull(PatternSetInfo.fromJson(null));
+        assertNull(PatternSetInfo.fromJson(new JsonReader().parse("{}")));
+        assertNull(PatternSetInfo.fromJson(
+            new JsonReader().parse("{\"pattern\":{\"layers\":[]}}").get("pattern")));
+    }
+
+    @Test
+    void duplicateInstanceBitsAreRejected() {
+        String duplicate = JSON.replace("\"bit\": 1", "\"bit\": 0");
+        JsonValue root = new JsonReader().parse(duplicate);
+        assertThrows(IllegalArgumentException.class,
+            () -> PatternSetInfo.fromJson(root.get("pattern")));
+    }
+
+    @Test
+    void layerDefaultsMatchTheRuntimeNeutralState() {
+        PatternLayerInfo layer = PatternLayerInfo.fromJson(
+            new JsonReader().parse("{\"bit\":3,\"step\":10}"));
+
+        assertFalse(layer.planar());
+        assertEquals(0f, layer.offsetU());
+        assertEquals(0f, layer.offsetV());
+        assertEquals(PatternBlend.NORMAL, layer.blend());
+        assertEquals(1f, layer.opacity());
+        assertFalse(layer.hasMotif());
+    }
+
+    @Test
+    void allLayerMaskHandlesSparseAndTheThirtySecondBit() {
+        assertEquals(0, PatternLayerInfo.allLayersMask(0));
+        assertEquals(0b111, PatternLayerInfo.allLayersMask(3));
+        assertEquals(-1, PatternLayerInfo.allLayersMask(32),
+            "1 << 32 evaluates to 1 in Java; the 32nd bit must use the full mask");
+        assertEquals(0x80000001, new PatternSetInfo(16, 1f, 2, "atlas.png",
+            new PatternLayerInfo[]{layer(0), layer(31)}, new PatternFlowInfo[0]).allLayerMask(),
+            "the mask is the OR of stable bits, not an assumed contiguous range");
+    }
+
+    @Test
+    void skeletonLayerWithMissingFlowFieldIsRejected() {
+        PatternLayerInfo skeleton = layer(0, false);
+        assertThrows(IllegalArgumentException.class,
+            () -> new PatternSetInfo(16, 1f, 2, "atlas.png",
+                new PatternLayerInfo[]{skeleton}, new PatternFlowInfo[0]));
+    }
+
+    private static PatternLayerInfo layer(int bit) {
+        return layer(bit, true);
+    }
+
+    private static PatternLayerInfo layer(int bit, boolean planar) {
+        return new PatternLayerInfo(bit, "layer" + bit, "mask.png", 0, 10f, planar,
+            0f, 0f, 0f, 0f, 0f, 0f, 1f, PatternBlend.NORMAL, 0f, 0f, 1f, 1f, 0, 1f);
+    }
+
+    @Test
+    void decode16MatchesTheShaderFormula() {
+        assertEquals(0f, PatternFlowInfo.decode16(0f, 0f));
+        assertEquals(1f, PatternFlowInfo.decode16(1f, 1f), 1e-6f);
+        assertEquals(0.5f, PatternFlowInfo.decode16(0.5f, 0f), 0.002f);
+    }
+}

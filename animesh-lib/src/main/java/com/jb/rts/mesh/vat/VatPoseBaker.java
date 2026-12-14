@@ -68,7 +68,7 @@ public final class VatPoseBaker {
 
     /**
      * Default cap for the CPU matrix array of one pose bake: <b>64 MiB</b>. It only catches bakes
-     * that could not be played anyway; the real GPU limit is {@link #Limits#maxTextureSize()}.
+     * that could not be played anyway; the real GPU limit is {@link Limits#maxTextureSize()}.
      */
     public static final long DEFAULT_MAX_MATRIX_BYTES = 64L * 1024 * 1024;
 
@@ -207,6 +207,34 @@ public final class VatPoseBaker {
                               ColorPalette palette, float fps, boolean looping,
                               float[] frameTimes, boolean[] stepVertices, boolean[] stepFrames,
                               float[] uvs, Limits limits) {
+        return bake(animationName, poses, palette, fps, looping, frameTimes, stepVertices,
+            stepFrames, uvs, null, limits);
+    }
+
+    /**
+     * Full form with explicit {@link Limits} and the dedicated version-12 pattern UV stream.
+     *
+     * @param patternUvs {@code a_patternUv} pairs (2 floats per expanded vertex), or {@code null}
+     */
+    public static Result bake(String animationName, List<BlendableMesh> poses,
+                              ColorPalette palette, float fps, boolean looping,
+                              float[] frameTimes, boolean[] stepVertices, boolean[] stepFrames,
+                              float[] uvs, float[] patternUvs, Limits limits) {
+        return bake(animationName, poses, palette, fps, looping, frameTimes, stepVertices,
+            stepFrames, uvs, patternUvs, null, limits);
+    }
+
+    /**
+     * Full form with an explicit island-local planar UV table.
+     *
+     * @param patternLocalUvs island-local planar UVs (2 floats per expanded vertex), or
+     *                        {@code null}
+     */
+    public static Result bake(String animationName, List<BlendableMesh> poses,
+                              ColorPalette palette, float fps, boolean looping,
+                              float[] frameTimes, boolean[] stepVertices, boolean[] stepFrames,
+                              float[] uvs, float[] patternUvs, float[] patternLocalUvs,
+                              Limits limits) {
         if (limits == null) {
             throw new IllegalArgumentException("limits cannot be null.");
         }
@@ -277,7 +305,8 @@ public final class VatPoseBaker {
             : null;
 
         VatMeshData meshData = new VatMeshData(positions, colors, boneIds, weights, null, boneNames,
-            stepVertices, uvs != null && uvs.length > 0 ? uvs : null, bind.colorIndices);
+            stepVertices, uvs != null && uvs.length > 0 ? uvs : null, bind.colorIndices,
+            patternUvs, patternLocalUvs);
         VatAnimationData animationData = new VatAnimationData(
             animationName, vertexCount, frameCount, fps, looping, frameTimes, matrices,
             vertexCount, frameColors, stepFrames, frameColorIndices);

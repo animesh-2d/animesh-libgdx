@@ -43,50 +43,79 @@ class VatShadersTest {
     }
 
     @Test
-    void shaderProjectsThePatternTileThroughTheCoverageChannel() {
+    void shaderImplementsTheVersion12PatternContract() {
         for (boolean es : new boolean[]{false, true}) {
             String label = es ? "ES" : "desktop";
             String vertex = VatShaders.vertexShaderSource(es);
             String fragment = VatShaders.fragmentShaderSource(es);
 
-            assertTrue(vertex.contains(VatShaders.ATTR_PATTERN),
-                label + ": the coverage attribute is missing");
-            assertTrue(vertex.contains("out float v_pattern;"),
-                label + ": the coverage varying must reach the fragment stage");
-            assertTrue(vertex.contains("v_pattern  = a_pattern;")
-                    || vertex.contains("v_pattern = a_pattern;"),
-                label + ": the coverage must be forwarded unmodified");
-            // The tile must be projected from the REST pose: v_localPos is captured before
-            // skinning, so a marking bends with the limb.
-            assertTrue(vertex.contains("v_localPos = a_position.xy;"),
-                label + ": the rest-pose position must be captured before skinning");
-            assertTrue(fragment.contains("in float v_pattern;"),
-                label + ": the fragment stage needs the coverage varying");
-            assertTrue(fragment.contains("v_localPos"),
-                label + ": the tile projection must use the rest-pose position");
+            assertTrue(vertex.contains("in vec2  a_patternUv;"),
+                label + ": the dedicated pattern UV attribute is missing");
+            assertTrue(vertex.contains("in uint  a_instancePatternMask;"),
+                label + ": the per-instance 32-bit mask attribute is missing");
+            assertTrue(vertex.contains("out vec2 v_patternUv;"),
+                label + ": the pattern UV must reach the fragment stage");
+            assertTrue(vertex.contains("flat out uint v_instancePatternMask;"),
+                label + ": integer varyings must be flat");
+            assertTrue(vertex.contains("v_patternUv = a_patternUv;"),
+                label + ": the pattern UV must be forwarded unmodified");
+            assertTrue(vertex.contains("v_patternLocalUv = a_patternLocalUv;"),
+                label + ": the optional planar UV must be forwarded");
+            assertTrue(vertex.contains("in float a_instancePaletteRow;"),
+                label + ": the per-instance palette row attribute is missing");
+            assertTrue(vertex.contains("flat out int v_instancePaletteRow;"),
+                label + ": the palette row must be a flat varying");
+            assertTrue(vertex.contains("v_instancePatternMask = a_instancePatternMask;"),
+                label + ": the instance mask must be forwarded");
 
-            String[] uniforms = {
-                VatShaders.UNIFORM_HAS_PATTERN_TEXTURE, VatShaders.UNIFORM_PATTERN_ORIGIN,
-                VatShaders.UNIFORM_PATTERN_DIR, VatShaders.UNIFORM_PATTERN_SPACING,
-                VatShaders.UNIFORM_PATTERN_COLOR, VatShaders.UNIFORM_PATTERN_STRENGTH
-            };
-            for (String uniform : uniforms) {
-                assertTrue(fragment.contains(uniform),
-                    label + ": the pattern uniform '" + uniform + "' is missing");
+            assertTrue(fragment.contains("in vec2 v_patternUv;"),
+                label + ": the fragment stage needs the pattern UV");
+            assertTrue(fragment.contains("flat in uint v_instancePatternMask;"),
+                label + ": the fragment stage needs the flat instance mask");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_ATLAS),
+                label + ": the palette-index atlas sampler is missing");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_MASKS),
+                label + ": the mask texture array is missing");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_FLOW_0),
+                label + ": the flow-coordinate sampler is missing");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_PALETTE),
+                label + ": the palette lookup sampler is missing");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_PALETTE_ROWS),
+                label + ": the palette row count uniform is missing");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_ATLAS_SIZE),
+                label + ": the LOD atlas-size uniform is missing");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_HAS_PATTERN_LOCAL_UV),
+                label + ": the planar local-UV switch is missing");
+            assertTrue(fragment.contains("smoothstep(1.0, 3.0, footprint)"),
+                label + ": distant layers must fade to the dominant palette colour");
+            assertTrue(fragment.contains("u_patternRect[16]"),
+                label + ": the uniform arrays must match MAX_PATTERN_LAYERS");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_OFFSET),
+                label + ": the planar/skeleton offset uniform is missing");
+            assertTrue(fragment.contains("textureLod(" + VatShaders.UNIFORM_PATTERN_ATLAS),
+                label + ": the atlas must be sampled at LOD 0");
+            assertTrue(fragment.contains("1u << bit"),
+                label + ": the instance mask must be tested as a 32-bit bitfield");
+            assertTrue(fragment.contains("texture(" + VatShaders.UNIFORM_PATTERN_MASKS),
+                label + ": the coverage mask must be sampled");
+            assertTrue(fragment.contains("decode16("),
+                label + ": the 16-bit flow coordinates must be decoded");
+
+            assertFalse(vertex.contains("in float a_pattern;"),
+                label + ": the superseded coverage attribute must be gone");
+            assertFalse(fragment.contains("u_patternTexture"),
+                label + ": the old single-tile path must be gone");
+            for (String source : new String[]{vertex, fragment}) {
+                assertFalse(source.matches("(?s).*__[A-Z][A-Z0-9_]*__.*"),
+                    label + ": an unreplaced placeholder would not compile");
             }
-            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_TEXTURE),
-                label + ": the pattern sampler is missing");
-            assertFalse(fragment.contains("__PATTERN_UNIFORM__"),
-                label + ": template placeholder must be replaced");
             if (es) {
-                assertTrue(fragment.contains(
-                        "uniform highp sampler2D " + VatShaders.UNIFORM_PATTERN_TEXTURE),
-                    "ES needs an explicit sampler precision");
+                assertTrue(fragment.contains("uniform highp sampler2DArray "
+                        + VatShaders.UNIFORM_PATTERN_MASKS),
+                    "ES needs an explicit highp sampler2DArray");
+                assertTrue(fragment.contains("precision highp int;"),
+                    "ES needs highp int for the 32-bit mask");
             }
-            // GL_REPEAT is what makes the projection seamless, so the tile coordinate must not
-            // be clamped or wrapped in the shader.
-            assertFalse(fragment.contains("fract("),
-                label + ": the tile coordinate must rely on the texture wrap, not fract()");
         }
     }
 
@@ -307,6 +336,24 @@ class VatShadersTest {
                 label + ": the model texture must be declared once in the fragment stage");
             assertTrue(count(vertex, "sampler2D " + VatShaders.UNIFORM_TEXTURE + ";") == 0,
                 label + ": the vertex stage must not declare the model texture");
+
+            String[] fragmentSamplers = {
+                VatShaders.UNIFORM_PATTERN_ATLAS, VatShaders.UNIFORM_PATTERN_FLOW_0,
+                VatShaders.UNIFORM_PATTERN_FLOW_1, VatShaders.UNIFORM_PATTERN_FLOW_2,
+                VatShaders.UNIFORM_PATTERN_FLOW_3, VatShaders.UNIFORM_PATTERN_PALETTE
+            };
+            for (String sampler : fragmentSamplers) {
+                assertTrue(count(fragment, "sampler2D " + sampler + ";") == 1,
+                    label + ": '" + sampler + "' must be declared once in the fragment stage");
+                assertTrue(count(vertex, "sampler2D " + sampler + ";") == 0,
+                    label + ": the vertex stage must not declare '" + sampler + "'");
+            }
+            assertTrue(count(fragment, "sampler2DArray " + VatShaders.UNIFORM_PATTERN_MASKS
+                    + ";") == 1,
+                label + ": the mask texture array must be declared once");
+            assertTrue(count(vertex, "sampler2DArray " + VatShaders.UNIFORM_PATTERN_MASKS
+                    + ";") == 0,
+                label + ": the vertex stage must not declare the mask array");
         }
     }
 

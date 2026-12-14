@@ -4,7 +4,10 @@ import com.badlogic.gdx.files.FileHandle;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -14,12 +17,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The optional <b>pattern coverage</b> section of the {@code .vat} container.
+ * The optional <b>pattern UV</b> section of the {@code .vat} container (version 12).
  *
- * <p>Two properties keep the format compatible: an unpainted bake must stay byte-identical to a
- * pre-pattern file (the section is simply not written), and a painted bake must round-trip the mask
- * so an authored marking survives the pipeline. The section lives at the very end, so readers that
- * stop after the payload — every older build — are unaffected.
+ * <p>An unpainted bake must stay byte-identical to a pre-pattern file (the section is simply not
+ * written), a painted bake must round-trip the dedicated {@code a_patternUv} pairs, and the
+ * legacy {@code PAT1} coverage block must be skipped instead of misinterpreted.
  */
 class VatFilePatternTest {
 
@@ -31,38 +33,71 @@ class VatFilePatternTest {
         return new VatAnimationData("walk", 2, frameCount, 10f, true, times, matrices);
     }
 
-    /** One triangle, optional coverage. */
-    private static VatMeshData mesh(float[] coverage) {
+    /** One triangle, optional pattern UVs. */
+    private static VatMeshData mesh(float[] patternUvs) {
+        return mesh(patternUvs, null);
+    }
+
+    /** One triangle, optional pattern and island-local planar UVs. */
+    private static VatMeshData mesh(float[] patternUvs, float[] patternLocalUvs) {
         float[] positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
         float[] colors = {1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1};
         int[] ids = {0, 0, 0, 1, 1, 1, 0, 1, 0};
         float[] weights = {1, 0, 0, 1, 0, 0, 0.5f, 0.5f, 0};
         return new VatMeshData(positions, colors, ids, weights, null,
-            new String[]{"a", "b"}, null, null, null, coverage);
+            new String[]{"a", "b"}, null, null, null, patternUvs, patternLocalUvs);
     }
 
     @Test
-    void paintedMeshRoundTripsItsCoverage(@TempDir File dir) {
-        VatMeshData mesh = mesh(new float[]{0f, 0.5f, 1f});
+    void paintedMeshRoundTripsItsPatternUvs(@TempDir File dir) {
+        VatMeshData mesh = mesh(new float[]{0f, 0f, 0.5f, 0.25f, 1f, 1f});
         FileHandle file = new FileHandle(new File(dir, "painted.vat"));
         VatFile.writeAll(file, mesh, List.of(clip(2)));
 
         VatFile.FileContent loaded = VatFile.loadAll(file);
 
-        assertTrue(loaded.mesh().hasPatterns(), "the mask must survive a container round trip");
-        assertArrayEquals(new float[]{0f, 0.5f, 1f}, loaded.mesh().patternWeights(), 1e-6f);
+        assertTrue(loaded.mesh().hasPatternUvs(),
+            "the dedicated UV channel must survive a container round trip");
+        assertArrayEquals(new float[]{0f, 0f, 0.5f, 0.25f, 1f, 1f},
+            loaded.mesh().patternUvs(), 1e-6f);
     }
 
     @Test
-    void singleClipFileRoundTripsItsCoverage(@TempDir File dir) {
-        VatMeshData mesh = mesh(new float[]{0.25f, 0.25f, 0.25f});
+    void localPlanarSectionRoundTripsAfterPat2(@TempDir File dir) {
+        VatMeshData mesh = mesh(new float[]{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f},
+            new float[]{0f, 0f, 0.25f, 0f, 0f, 0.5f});
+        FileHandle file = new FileHandle(new File(dir, "planar.vat"));
+        VatFile.writeAll(file, mesh, List.of(clip(2)));
+
+        VatFile.FileContent loaded = VatFile.loadAll(file);
+
+        assertTrue(loaded.mesh().hasPatternUvs());
+        assertTrue(loaded.mesh().hasPatternLocalUvs());
+        assertArrayEquals(new float[]{0f, 0f, 0.25f, 0f, 0f, 0.5f},
+            loaded.mesh().patternLocalUvs(), 1e-6f);
+        assertEquals(unpaintedLength(dir)
+                + VatFormat.patternSectionBytes(3) + VatFormat.patternLocalSectionBytes(3),
+            file.length(), "both pattern sections are additive and independently sized");
+    }
+
+    /** Length of the same bake without either pattern section. */
+    private static long unpaintedLength(File dir) {
+        FileHandle file = new FileHandle(new File(dir, "plain_for_length.vat"));
+        VatFile.writeAll(file, mesh(null), List.of(clip(2)));
+        return file.length();
+    }
+
+    @Test
+    void singleClipFileRoundTripsItsPatternUvs(@TempDir File dir) {
+        VatMeshData mesh = mesh(new float[]{0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f});
         FileHandle file = new FileHandle(new File(dir, "painted_v1.vat"));
         VatFile.write(file, mesh, clip(2));
 
         VatFile.Content loaded = VatFile.load(file);
 
-        assertTrue(loaded.mesh().hasPatterns());
-        assertArrayEquals(new float[]{0.25f, 0.25f, 0.25f}, loaded.mesh().patternWeights(), 1e-6f);
+        assertTrue(loaded.mesh().hasPatternUvs());
+        assertArrayEquals(new float[]{0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f},
+            loaded.mesh().patternUvs(), 1e-6f);
     }
 
     @Test
@@ -71,14 +106,37 @@ class VatFilePatternTest {
         VatFile.writeAll(plain, mesh(null), List.of(clip(2)));
 
         FileHandle painted = new FileHandle(new File(dir, "painted2.vat"));
-        VatFile.writeAll(painted, mesh(new float[]{1f, 0f, 0f}), List.of(clip(2)));
+        VatFile.writeAll(painted, mesh(new float[]{1f, 0f, 0f, 1f, 1f, 1f}), List.of(clip(2)));
 
         assertFalse(containsMarker(plain.readBytes()),
             "an unpainted bake must not contain a pattern section");
         assertTrue(containsMarker(painted.readBytes()));
         assertEquals(plain.length() + VatFormat.patternSectionBytes(3), painted.length(),
             "the section is the only difference between a painted and an unpainted bake");
-        assertFalse(VatFile.loadAll(plain).mesh().hasPatterns());
+        assertFalse(VatFile.loadAll(plain).mesh().hasPatternUvs());
+    }
+
+    @Test
+    void legacyCoverageSectionIsSkipped(@TempDir File dir) throws IOException {
+        FileHandle plain = new FileHandle(new File(dir, "legacy.vat"));
+        VatFile.writeAll(plain, mesh(null), List.of(clip(2)));
+
+        byte[] bytes = appendLegacyCoverage(plain.readBytes(), new float[]{0.25f, 0.5f, 1f});
+        VatFile.FileContent loaded = VatFile.readAll(bytes, "legacy.vat");
+
+        assertFalse(loaded.mesh().hasPatternUvs(),
+            "the old single-coverage block cannot feed the v12 layer shader");
+    }
+
+    private static byte[] appendLegacyCoverage(byte[] base, float[] coverage) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(base.length + 8 + coverage.length * 4);
+        out.write(base);
+        try (DataOutputStream data = new DataOutputStream(out)) {
+            data.writeInt(VatFormat.PATTERN_MARKER_V1);
+            data.writeInt(coverage.length);
+            for (float v : coverage) data.writeFloat(v);
+        }
+        return out.toByteArray();
     }
 
     /** True when the big-endian {@link VatFormat#PATTERN_MARKER} appears as a 4-byte word. */
@@ -92,14 +150,11 @@ class VatFilePatternTest {
     }
 
     @Test
-    void coverageOnTheWrongVertexCountIsRejected(@TempDir File dir) {
-        // Same vertex count as the header, then a corrupted second word: the reader must refuse
-        // instead of painting the wrong corners.
+    void patternUvsOnTheWrongVertexCountAreRejected(@TempDir File dir) {
         FileHandle file = new FileHandle(new File(dir, "corrupt.vat"));
-        VatFile.writeAll(file, mesh(new float[]{1f, 0f, 0f}), List.of(clip(2)));
+        VatFile.writeAll(file, mesh(new float[]{1f, 0f, 0f, 1f, 1f, 1f}), List.of(clip(2)));
 
         byte[] bytes = file.readBytes();
-        // The count word is the last 8 + 3*4 bytes' second int; overwrite it with 4.
         int countOffset = bytes.length - VatFormat.patternSectionBytes(3) + 4;
         bytes[countOffset] = 0;
         bytes[countOffset + 1] = 0;

@@ -12,10 +12,13 @@ in vec4  a_color;           // Usage.ColorPacked per-vertex RGBA
 in vec3  a_boneIds;         // up to 3 bone rows  (into the VAT texture)
 in vec3  a_weights;         // matching blend weights, sum == 1.0
 in vec2  a_texcoord0;       // model texture coordinate (only when the mesh has UVs)
-// Pattern coverage, 0..1 (only when the mesh paints a surface pattern). An absent buffer
-// leaves the generic vertex input at its default (0,0,0,1), so a_pattern is 0 and the pattern
-// is invisible — which is exactly what a mesh without the channel must look like.
-in float a_pattern;
+// Version-12 pattern UV, one dedicated pair per expanded vertex (only when the mesh has a
+// pattern). An absent buffer leaves the generic input at (0,0), which samples the atlas's
+// first texel; the layer mask is zero in that case, so nothing is painted.
+in vec2  a_patternUv;
+// Optional island-local planar UV. Planar layers use this instead of the packed UV so the
+// lattice phase is independent of the object's packed island position.
+in vec2  a_patternLocalUv;
 
 // ---- per-instance stream (updated every frame) ------------------------------
 in vec2  a_instancePos;     // world position of this entity
@@ -23,6 +26,8 @@ in float a_instanceFrame;   // fractional frame index, e.g. 4.5
 in float a_instanceRot;     // rotation in radians
 in vec2  a_instanceScale;   // per-entity scale (1,1 = unchanged)
 in vec4  a_instanceTint;    // per-entity tint (1,1,1,1 = unchanged)
+in uint  a_instancePatternMask; // bit n = pattern layer with stable bit n is enabled
+in float a_instancePaletteRow;  // palette row of this entity (0 = default)
 
 uniform mat4  u_projTrans;  // camera.combined
 uniform float u_frameCount; // number of baked frames in u_bones
@@ -55,10 +60,12 @@ out vec2 v_uv;
 // diagnostic body mask (see u_debugPattern) is derived from it, which is what makes a
 // marking follow the skin instead of sliding over the screen.
 out vec2 v_localPos;
-// Pattern coverage straight from the static buffer; the fragment stage multiplies it with
-// the projected tile. Interpolating it per fragment keeps a painted marking soft at the
-// boundary instead of snapping it per triangle.
-out float v_pattern;
+out vec2 v_patternUv;
+out vec2 v_patternLocalUv;
+// Integer varyings must be flat: the per-instance mask is constant across the whole triangle.
+flat out uint v_instancePatternMask;
+// Palette row is also per-instance; pass it as a flat integer so no row is interpolated.
+flat out int v_instancePaletteRow;
 
 // One column of the baked 4x4 matrix of `bone` at `frame`.
 // Texture layout: x = frame * 4 + column, y = bone.
@@ -128,7 +135,10 @@ void main() {
     // Rest pose, captured BEFORE skinning and the per-instance transform: the body
     // mask must be glued to the mesh, not to the screen.
     v_localPos = a_position.xy;
-    v_pattern  = a_pattern;
+    v_patternUv = a_patternUv;
+    v_patternLocalUv = a_patternLocalUv;
+    v_instancePatternMask = a_instancePatternMask;
+    v_instancePaletteRow = int(a_instancePaletteRow + 0.5);
 
     // ---- frame N / N+1 selection -------------------------------------------
     float frames = u_frameCount;

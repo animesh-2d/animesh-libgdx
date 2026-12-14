@@ -295,41 +295,53 @@ owned paints the boosted team colour over the *same* mask. `VatShadersTest` chec
 contract for both dialects (varying captured before skinning, `fwidth` AA, skippable block).
 
 
-## 3e. Authored surface patterns (coverage channel + projected tile)
+## 3e. Authored surface patterns (version 12: UV + layer mask)
 
-The gameplay counterpart of 3d: instead of a procedural mask, the **editor authors** which vertices
-are painted and the runtime projects a tiled texture through that mask.
+The gameplay counterpart of 3d: the **editor authors** the markings as layers of a palette-index
+atlas, coverage masks and baked flow coordinates. The runtime draws them through the dedicated
+`a_patternUv` + optional `a_patternLocalUv` attributes and a **32-bit per-instance mask**; no
+pattern bones exist any more.
 
 | Layer | Where it lives |
 |---|---|
-| coverage mask | `VatMeshData.patternWeights()` — one `0..1` float per **expanded** vertex (`a_pattern`, its own static VBO) |
-| tile | a `Texture` with `TextureWrap.Repeat`, bound on texture unit 5 by the caller |
-| projection | `setPatternProjection(x, y, dirX, dirY, spacing)` — rest-pose origin, first tile axis, mesh units per repeat |
-| look | `setPatternColor(r, g, b)` (team colour, default white) and `setPatternStrength(0..1)` (global fade) |
+| pattern UV | `VatMeshData.patternUvs()` — one `vec2` per **expanded** vertex (`a_patternUv`, its own static VBO) |
+| planar local UV | `VatMeshData.patternLocalUvs()` — optional additive `a_patternLocalUv` VBO (two floats per expanded vertex) |
+| layer selection | `a_instancePatternMask` — one `GL_UNSIGNED_INT` per instance (`glVertexAttribIPointer`, bit *n* = layer bit *n*) |
+| palette row | `a_instancePaletteRow` — one float per instance (divisor 1) into a 256-wide × N-row palette texture |
+| textures | `VatPatternAssets`: `patterns_atlas.png` (R/G indices, B blend, A coverage), `TextureArray` of masks, up to four flow-coordinate maps, 256×4 palette |
+| metadata | `PatternSetInfo` (`PatternLayerInfo` + `PatternFlowInfo`), parsed from JSON v12 or the `.pattern.json` sidecar of a `.vat` |
 
 ```java
-batch.setPatternTexture(tile);                                   // null = off
-batch.setPatternProjection(boneX, boneY, boneDirX, boneDirY, 50f);
-batch.setPatternColor(team.r, team.g, team.b);
-boolean active = batch.hasPattern();   // tile set AND the mesh carries the channel
+VatPatternAssets pattern = VatPatternAssets.load(exportJson); // or the .pattern.json sidecar
+batch.setPatternAssets(pattern);
+batch.setDefaultPatternMask(pattern.info().allLayerMask());
+batch.setDefaultPaletteRow(1);                 // all instances use the team variant row
+batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
 ```
 
-- `u_hasPatternTexture` is driven by **texture presence**, so `setPatternTexture(null)` is a complete
-  off switch; the `a_pattern` VBO only exists when the bake had coverage
-  (`VatMeshData.hasPatterns()`), so every older `.vat` file and every unpainted mesh keeps the old
-  vertex layout and draws identically.
-- The tile coordinate is computed in the fragment shader from `v_localPos` (captured **before**
-  skinning), divided by `spacing`: a marking therefore bends with the limb. The shader never calls
-  `fract()` — seamlessness is `TextureWrap.Repeat`'s job, and mip-mapping plus the footprint fade
-  keep it from shimmering when an instance shrinks to a few pixels.
-- One pattern per batch (uniforms, no per-vertex colour): the editor exports a single document-wide
-  `patternSpacing`/`patternStrength` and a `PATTERN` bone whose rest pose is the origin + axis.
-- Authoring, JSON field names (version 9) and the coverage painting panel: the editor repository's
-  `export/README.md` and `model/README.md`.
+- The atlas is sampled at **LOD 0 with nearest filtering**: its bytes are palette indices, so a mip
+  chain would average unrelated colours. Coverage masks and 16-bit flow maps use linear filtering
+  (continuous fields). Once the screen-space footprint exceeds a few atlas texels, the shader
+  fades to `palette[dominantIndex] * averageCoverage` instead of aliasing.
+- A **planar** layer uses `patternLocalUv * worldSpan + offset`; a skeleton layer decodes
+  `pattern_flow_coord_<i>.png` with `coordRange` and then applies `offsetU`/`offsetV`. Both paths
+  feed the same brick lattice (`step`, `stagger`, `baseAngle`, `fanAngle`, `jitterAngle`). Legacy
+  v12 exports without the local channel fall back to the packed UV.
+- Both pattern vertex streams are optional and independent of the model texture UV stream. An older
+  `.vat` file loads unchanged; its legacy `PAT1` single-coverage block is skipped. A mesh with no
+  UVs keeps the exact previous 40-byte vertex layout.
+- The fragment shader draws at most **16 layers** (`VatShaders.MAX_PATTERN_LAYERS`); the mask still
+  addresses all 32 stable bits. Loading a pattern with more drawn layers is an explicit error rather
+  than silently dropping markings.
+- `updatePalette(ColorPalette)` rebuilds palette row 0; `updatePalette(row, palette)` rebuilds one
+  variant row. The atlas never has to be re-baked for a faction colour change.
+- Authoring, JSON field names (version 12) and the sidecar PNG contract: the editor repository's
+  `export/README.md` and `PatternSurfaceLayout`.
 
-Guarded by `VatMeshDataPatternTest` (empty/null/mismatched tables, clamping, defensive copy) and the
-`shaderProjectsThePatternTileThroughTheCoverageChannel` case in `VatShadersTest` (attribute, varying,
-rest-pose capture, every uniform, `fract()`-free tile).
+Guarded by `PatternSetInfoTest`, `MeshExportPatternTest`, `VatMeshDataPatternTest` (defensive copy,
+length/NaN handling, local planar channel), `VatFilePatternTest` (PAT2/PAT3 round trip + legacy PAT1
+skip), `VatShadersTest` and the GL test `VatPatternGlTest` (real shader, mask bit, palette row,
+atlas paint).
 
 
 ## 4. Vertex shader (`VatShaders`)

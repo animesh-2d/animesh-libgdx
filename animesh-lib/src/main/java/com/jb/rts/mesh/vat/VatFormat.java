@@ -73,15 +73,28 @@ public final class VatFormat {
     public static final int FLAG_LOOPING = 1;
 
     /**
-     * Marker of the optional <b>pattern coverage</b> section that a painted mesh appends after the
-     * mesh payload ({@code 'P' 'A' 'T' '1'}).
-     *
-     * <p>The section is <em>additive and trailing</em>: a mesh without coverage writes nothing, so an
-     * unpainted bake is byte-identical to a pre-pattern file and every old reader keeps working
-     * (it simply stops after the payload). A reader of this build detects the section by its marker
-     * and ignores anything it does not know, which leaves room for later blocks.
+     * Marker of the legacy <b>pattern coverage</b> section ({@code 'P' 'A' 'T' '1'}). Version 12
+     * replaced the single coverage value with the dedicated {@code a_patternUv} stream; the old
+     * marker is still recognised on read so an existing bake keeps loading (without a pattern).
      */
-    public static final int PATTERN_MARKER = ('P' << 24) | ('A' << 16) | ('T' << 8) | '1';
+    public static final int PATTERN_MARKER_V1 = ('P' << 24) | ('A' << 16) | ('T' << 8) | '1';
+
+    /**
+     * Marker of the version-12 <b>pattern UV</b> section ({@code 'P' 'A' 'T' '2'}).
+     *
+     * <p>The section is <em>additive and trailing</em>: a mesh without pattern UVs writes nothing,
+     * so an unpainted bake is byte-identical to a pre-pattern file and every old reader keeps
+     * working (it simply stops after the payload). A reader of this build detects the section by
+     * its marker and ignores anything it does not know, which leaves room for later blocks.
+     */
+    public static final int PATTERN_MARKER = ('P' << 24) | ('A' << 16) | ('T' << 8) | '2';
+
+    /**
+     * Marker of the additive <b>island-local planar UV</b> section ({@code 'P','A','T','3'}).
+     * Written after {@link #PATTERN_MARKER} when the export carries planar layers; older readers
+     * stop after the {@code PAT2} section and ignore it.
+     */
+    public static final int PATTERN_LOCAL_MARKER = ('P' << 24) | ('A' << 16) | ('T' << 8) | '3';
 
     /** Bytes one pattern section occupies for {@code vertexCount} vertices (marker + count + data). */
     public static int patternSectionBytes(int vertexCount) {
@@ -92,15 +105,23 @@ public final class VatFormat {
     public static final int FLOATS_PER_VERTEX = 3 + 1 + INFLUENCES * 2;
 
     /**
-     * Floats per expanded vertex of the optional <b>pattern coverage</b> channel.
+     * Floats per expanded vertex of the dedicated <b>pattern UV</b> channel ({@code u, v}).
      *
-     * <p>The coverage is a single {@code 0..1} value per vertex: {@code 0} means "this corner is
-     * not part of any painted marking", {@code 1} means "fully covered". It lives in its <b>own</b>
-     * static VBO ({@code a_pattern}), exactly like the UV channel, so a mesh without patterns keeps
-     * the {@value #FLOATS_PER_VERTEX}-float / 44-byte layout it always had and every previously
-     * baked {@code .vat} file stays valid.
+     * <p>Version 12 projects the pattern atlas/masks through one packed UV pair per object, so
+     * this channel is two floats. It lives in its <b>own</b> static VBO ({@code a_patternUv}),
+     * exactly like the model UV channel, so a mesh without patterns keeps the
+     * {@value #FLOATS_PER_VERTEX}-float / 40-byte layout it always had and every previously baked
+     * {@code .vat} file stays valid.
      */
-    public static final int PATTERN_FLOATS_PER_VERTEX = 1;
+    public static final int PATTERN_FLOATS_PER_VERTEX = 2;
+
+    /** Floats per expanded vertex of the optional island-local planar UV channel ({@code u, v}). */
+    public static final int PATTERN_LOCAL_FLOATS_PER_VERTEX = 2;
+
+    /** Bytes one island-local planar section occupies for {@code vertexCount} vertices. */
+    public static int patternLocalSectionBytes(int vertexCount) {
+        return 8 + vertexCount * PATTERN_LOCAL_FLOATS_PER_VERTEX * 4;
+    }
 
     /**
      * Bytes per texel of the per-frame colour strip (one {@code GL_RGBA8} texel per

@@ -3,6 +3,7 @@ package com.jb.rts.mesh.blend;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
+import com.jb.rts.mesh.pattern.PatternSetInfo;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -111,7 +112,8 @@ import java.util.List;
  * version&nbsp;2/3 top-level {@code "bones"} weights plus per-frame centre/direction keyframes) is
  * parsed by {@link SkinExportParser} into a {@link MeshSkin} and one {@link MeshSkinClip} per
  * animation. {@link MeshExport#skin} and {@link MeshExport#skinClips} expose them for GPU skinning
- * ({@code VatSkinBaker}), while {@link #meshes} still holds the per-frame pose snapshots used by the
+ * ({@code VatSkinBaker}), while {@link MeshExport#meshes} still holds the per-frame pose
+ * snapshots used by the
  * CPU blend renderer and by the bone-less pose bake ({@code VatPoseBaker}).
  */
 public final class MeshExportLoader {
@@ -281,7 +283,10 @@ public final class MeshExportLoader {
             animationFps,
             animationLooping,
             textureFile,
-            readUvs(root, sharedRefs, sharedCount, e));
+            readUvs(root, sharedRefs, sharedCount, e),
+            PatternSetInfo.fromJson(root.get("pattern")),
+            readPatternUvs(root, sharedRefs, sharedCount, e),
+            readPatternLocalUvs(root, sharedRefs, sharedCount, e));
     }
 
     /**
@@ -350,9 +355,57 @@ public final class MeshExportLoader {
         return expanded;
     }
 
-    // -----------------------------------------------------------------------
-    // Topology building
-    // -----------------------------------------------------------------------
+    /**
+     * Expands the version-12 {@code "patternUv"} array (one {@code {u, v}} pair per
+     * <em>shared</em> vertex) to the per-corner layout. Missing/empty means no pattern; a present
+     * array must match the shared vertex count.
+     */
+    private static float[] readPatternUvs(JsonValue root, List<Short> sharedRefs,
+                                          int sharedCount, int expandedCount) {
+        JsonValue node = root.get("patternUv");
+        if (node == null || node.size == 0) return new float[0];
+        requireSize(node, sharedCount, "patternUv");
+        float[] shared = new float[sharedCount * MeshExport.PATTERN_UV_FLOATS];
+        for (int i = 0; i < sharedCount; i++) {
+            JsonValue uv = node.get(i);
+            shared[i * 2]     = uv.getFloat("u", 0f);
+            shared[i * 2 + 1] = uv.getFloat("v", 0f);
+        }
+        float[] expanded = new float[expandedCount * MeshExport.PATTERN_UV_FLOATS];
+        for (int i = 0; i < expandedCount; i++) {
+            int source = sharedRefs.get(i);
+            expanded[i * 2]     = shared[source * 2];
+            expanded[i * 2 + 1] = shared[source * 2 + 1];
+        }
+        return expanded;
+    }
+
+    /**
+     * Expands the additive v12 {@code "patternLocalUv"} array (one island-local {@code {u, v}}
+     * pair per <em>shared</em> vertex) to the per-corner layout. Missing/empty means a legacy
+     * export; planar layers then fall back to the packed UV.
+     */
+    private static float[] readPatternLocalUvs(JsonValue root, List<Short> sharedRefs,
+                                               int sharedCount, int expandedCount) {
+        JsonValue node = root.get("patternLocalUv");
+        if (node == null || node.size == 0) return new float[0];
+        requireSize(node, sharedCount, "patternLocalUv");
+        float[] shared = new float[sharedCount * MeshExport.PATTERN_LOCAL_UV_FLOATS];
+        for (int i = 0; i < sharedCount; i++) {
+            JsonValue uv = node.get(i);
+            shared[i * 2]     = uv.getFloat("u", 0f);
+            shared[i * 2 + 1] = uv.getFloat("v", 0f);
+        }
+        float[] expanded = new float[expandedCount * MeshExport.PATTERN_LOCAL_UV_FLOATS];
+        for (int i = 0; i < expandedCount; i++) {
+            int source = sharedRefs.get(i);
+            expanded[i * 2]     = shared[source * 2];
+            expanded[i * 2 + 1] = shared[source * 2 + 1];
+        }
+        return expanded;
+    }
+
+
 
     /**
      * First pass: appends one {@code sharedVertexIndex} per triangle-corner into {@code refs}.

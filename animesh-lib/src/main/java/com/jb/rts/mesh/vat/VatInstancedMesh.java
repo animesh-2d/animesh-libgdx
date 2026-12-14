@@ -11,6 +11,7 @@ import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.utils.BufferUtils;
 import com.badlogic.gdx.utils.Disposable;
 import com.jb.rts.mesh.blend.ColorPalette;
+import com.jb.rts.mesh.pattern.PatternSetInfo;
 
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
@@ -27,10 +28,11 @@ import java.nio.IntBuffer;
  *       {@code a_position} (vec3), {@code a_color} (ColorPacked),
  *       {@code a_boneIds} (vec3, Usage.Generic unit 0),
  *       {@code a_weights} (vec3, Usage.Generic unit 1).</li>
- *   <li><b>Optional pattern buffer</b> — {@code a_pattern} (float) per expanded vertex, uploaded
- *       only when the mesh carries a pattern-coverage channel
- *       ({@link VatMeshData#hasPatterns()}). Together with the tile on texture unit 5 it paints the
- *       surface marking; both are optional, so an unpainted mesh is byte-identical to before.</li>
+ *   <li><b>Optional pattern buffer</b> — {@code a_patternUv} (vec2) per expanded vertex, uploaded
+ *       only when the mesh carries a version-12 pattern UV channel
+ *       ({@link VatMeshData#hasPatternUvs()}). The layer textures and the 32-bit per-instance
+ *       mask ({@code a_instancePatternMask}) select and paint the layers; both are optional, so an
+ *       unpainted mesh is byte-identical to before.</li>
  *   <li><b>Optional UV VBO</b> — {@code a_texcoord0} (vec2) per expanded vertex, uploaded only
  *       when the mesh has texture coordinates ({@link VatMeshData#hasUvs()}).</li>
  *   <li><b>Model texture</b> — optional {@link Texture} on texture unit 4, passed to the
@@ -61,12 +63,16 @@ import java.nio.IntBuffer;
  *    12    rotation (radians)  a_instanceRot   (float)
  *    16    scaleX, scaleY      a_instanceScale (vec2)
  *    24    r, g, b, a          a_instanceTint  (vec4)
- *       </pre></li>
+ *    40    palette row         a_instancePaletteRow (float)
+ *       </pre>
+ *       A separate integer VBO holds one 32-bit {@code a_instancePatternMask} per instance, so
+ *       the float record stays exactly 44 bytes and all 32 layer bits remain exact.</li>
  * </ul>
  *
  * <h3>Per-object CPU cost</h3>
- * Writing 10 floats into a preallocated buffer. No matrix maths, no per-object upload, no
- * material changes — the entire crowd is one {@code glDrawArraysInstanced} call.
+ * Writing 11 floats and one pattern-mask int into preallocated buffers. No matrix maths, no
+ * per-object upload, no material changes — the entire crowd is one
+ * {@code glDrawArraysInstanced} call.
  *
  * <h3>Usage</h3>
  * <pre>{@code
@@ -95,8 +101,8 @@ import java.nio.IntBuffer;
  */
 public final class VatInstancedMesh implements Disposable {
 
-    /** Floats per instance (pos 2 + frame 1 + rot 1 + scale 2 + tint 4). */
-    public static final int FLOATS_PER_INSTANCE = 10;
+    /** Floats per instance (pos 2 + frame 1 + rot 1 + scale 2 + tint 4 + palette row 1). */
+    public static final int FLOATS_PER_INSTANCE = 11;
 
     /** Bytes per instance. */
     public static final int BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * Float.BYTES;
@@ -107,6 +113,7 @@ public final class VatInstancedMesh implements Disposable {
     private static final int OFFSET_ROT   = 12;
     private static final int OFFSET_SCALE = 16;
     private static final int OFFSET_TINT  = 24;
+    private static final int OFFSET_PALETTE_ROW = 40;
 
     // -----------------------------------------------------------------------
 
@@ -129,26 +136,38 @@ public final class VatInstancedMesh implements Disposable {
     /** Static per-vertex UV buffer ({@code 2} floats each); {@code 0} when the mesh has no UVs. */
     private final int uvVboHandle;
     /**
-     * Static per-vertex <b>pattern coverage</b> buffer
-     * ({@link VatFormat#PATTERN_FLOATS_PER_VERTEX} float each); {@code 0} when the mesh paints no
-     * pattern, so an unpainted mesh keeps its exact previous GL footprint.
+     * Static per-vertex <b>pattern UV</b> buffer ({@link VatFormat#PATTERN_FLOATS_PER_VERTEX}
+     * floats each); {@code 0} when the mesh paints no pattern.
      */
-    private final int patternVboHandle;
+    private final int patternUvVboHandle;
+    /**
+     * Optional static per-vertex island-local planar UV buffer
+     * ({@link VatFormat#PATTERN_LOCAL_FLOATS_PER_VERTEX} floats each); {@code 0} when absent.
+     */
+    private final int patternLocalUvVboHandle;
+    /**
+     * Streaming per-instance 32-bit layer mask ({@code GL_UNSIGNED_INT}, one value per instance);
+     * always allocated, because every instance needs a defined mask (0 = no layers).
+     */
+    private final int patternMaskVboHandle;
+    private final IntBuffer patternMaskBuffer;
     private final FloatBuffer instanceBuffer;
 
     /** Model texture (texture unit 4), or {@code null}. Owned by the caller — never disposed here. */
     private final Texture texture;
 
     /**
-     * Tiled surface-pattern texture (texture unit 5), or {@code null}. Like the model texture it is
-     * <b>owned by the caller</b>: one 256² tile serves every unit that shares the design.
-     * {@link #setPatternTexture(Texture)} swaps it without touching the geometry, so a team-colour
-     * or pattern change costs one uniform and one bind.
+     * Atlas, masks, flow maps and palette of the version-12 pattern, or {@code null}. Owned by the
+     * caller (one set serves every batch of an export) — never disposed here.
      */
-    private Texture patternTexture;
-
-    /** Global pattern strength last uploaded to {@code u_patternStrength}. */
-    private float patternStrength = 1f;
+    private VatPatternAssets patternAssets;
+    /**
+     * Mask used by the convenience {@code add(...)} overloads. Explicit mask overloads ignore it.
+     * Default {@code 0}: a game opts into layers per instance.
+     */
+    private int defaultPatternMask;
+    /** Palette row used by the convenience {@code add(...)} overloads. */
+    private int defaultPaletteRow;
 
     private int currentInstanceCount;
 
@@ -163,8 +182,14 @@ public final class VatInstancedMesh implements Disposable {
     private final int locScale;
     private final int locTint;
     private final int locUv;
-    /** Location of the per-vertex pattern attribute, or {@code -1} when the shader dropped it. */
-    private final int locPattern;
+    /** Location of the per-vertex pattern-UV attribute, or {@code -1} when the shader dropped it. */
+    private final int locPatternUv;
+    /** Location of the optional island-local planar UV attribute. */
+    private final int locPatternLocalUv;
+    /** Location of the integer per-instance mask attribute. */
+    private final int locPatternMask;
+    /** Location of the per-instance palette-row attribute. */
+    private final int locPaletteRow;
 
     // -----------------------------------------------------------------------
     // Construction
@@ -251,10 +276,20 @@ public final class VatInstancedMesh implements Disposable {
             throw new IllegalStateException("VAT shader does not declare attribute '"
                 + VatShaders.ATTR_TEXCOORD + "'. Log:\n" + shader.getLog());
         }
-        // The pattern attribute is declared in the shared shader body as well. It is only bound
-        // when the mesh carries the channel; an unbound generic attribute reads (0,0,0,1), which
-        // is exactly "no pattern" — so an old mesh draws as it always did.
-        locPattern = shader.getAttributeLocation(VatShaders.ATTR_PATTERN);
+        // The pattern UV is optional: only a v12-painted mesh binds it. The instance mask is
+        // mandatory because the shader declares and reads it; it defaults to 0 (no layers).
+        locPatternUv = shader.getAttributeLocation(VatShaders.ATTR_PATTERN_UV);
+        if (meshData.hasPatternUvs() && locPatternUv < 0) {
+            throw new IllegalStateException("VAT shader does not declare attribute '"
+                + VatShaders.ATTR_PATTERN_UV + "'. Log:\n" + shader.getLog());
+        }
+        locPatternLocalUv = shader.getAttributeLocation(VatShaders.ATTR_PATTERN_LOCAL_UV);
+        if (meshData.hasPatternLocalUvs() && locPatternLocalUv < 0) {
+            throw new IllegalStateException("VAT shader does not declare attribute '"
+                + VatShaders.ATTR_PATTERN_LOCAL_UV + "'. Log:\n" + shader.getLog());
+        }
+        locPatternMask = requiredAttribute(VatShaders.ATTR_INSTANCE_PATTERN_MASK);
+        locPaletteRow = requiredAttribute(VatShaders.ATTR_INSTANCE_PALETTE_ROW);
 
         boneTexture = new VatBoneTexture(animation);
 
@@ -280,12 +315,25 @@ public final class VatInstancedMesh implements Disposable {
 
         instanceBuffer = BufferUtils.newFloatBuffer(maxInstances * FLOATS_PER_INSTANCE);
 
+        // Per-instance 32-bit pattern mask, streamed beside the float instance record. A separate
+        // integer buffer (not a float field) keeps all 32 bits exact on every GL 3 / ES 3 device.
+        IntBuffer maskHandle = BufferUtils.newIntBuffer(1);
+        Gdx.gl.glGenBuffers(1, maskHandle);
+        patternMaskVboHandle = maskHandle.get(0);
+        Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, patternMaskVboHandle);
+        Gdx.gl.glBufferData(GL20.GL_ARRAY_BUFFER, maxInstances * Integer.BYTES, null,
+            GL20.GL_DYNAMIC_DRAW);
+        Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, 0);
+        patternMaskBuffer = BufferUtils.newIntBuffer(maxInstances);
+
         // ---- optional static UV buffer (only for textured meshes) ----------------
         uvVboHandle = locUv >= 0 && meshData.hasUvs() ? createStaticBuffer(meshData.uvs()) : 0;
 
-        // ---- optional static pattern buffer (only for painted meshes) ------------
-        patternVboHandle = locPattern >= 0 && meshData.hasPatterns()
-            ? createStaticBuffer(meshData.patternWeights()) : 0;
+        // ---- optional static pattern-UV buffer (only for v12-painted meshes) ------
+        patternUvVboHandle = locPatternUv >= 0 && meshData.hasPatternUvs()
+            ? createStaticBuffer(meshData.patternUvs()) : 0;
+        patternLocalUvVboHandle = locPatternLocalUv >= 0 && meshData.hasPatternLocalUvs()
+            ? createStaticBuffer(meshData.patternLocalUvs()) : 0;
 
         // ---- VAO: static attributes + per-instance attributes -------------------
         IntBuffer vaoHandleBuffer = BufferUtils.newIntBuffer(1);
@@ -318,15 +366,12 @@ public final class VatInstancedMesh implements Disposable {
         // Model texture lives on texture unit 4; the switch disables the sampler when absent.
         shader.setUniformi(VatShaders.UNIFORM_TEXTURE, 4);
         shader.setUniformf(VatShaders.UNIFORM_HAS_TEXTURE, texture != null ? 1f : 0f);
-        // Surface pattern (texture unit 5): off until setPatternTexture() supplies a tile, so a
-        // patterned mesh that nobody configured looks exactly like an unpainted one.
-        shader.setUniformi(VatShaders.UNIFORM_PATTERN_TEXTURE, 5);
-        shader.setUniformf(VatShaders.UNIFORM_HAS_PATTERN_TEXTURE, 0f);
-        shader.setUniformf(VatShaders.UNIFORM_PATTERN_ORIGIN, 0f, 0f);
-        shader.setUniformf(VatShaders.UNIFORM_PATTERN_DIR, 1f, 0f);
-        shader.setUniformf(VatShaders.UNIFORM_PATTERN_SPACING, 1f);
-        shader.setUniformf(VatShaders.UNIFORM_PATTERN_COLOR, 1f, 1f, 1f);
-        shader.setUniformf(VatShaders.UNIFORM_PATTERN_STRENGTH, patternStrength);
+        // Version-12 pattern is off until setPatternAssets() supplies the atlas/masks/flow/palette;
+        // a patterned mesh nobody configured then looks exactly like an unpainted one.
+        shader.setUniformf(VatShaders.UNIFORM_HAS_PATTERN_DATA, 0f);
+        shader.setUniformi(VatShaders.UNIFORM_PATTERN_LAYER_COUNT, 0);
+        shader.setUniformf(VatShaders.UNIFORM_HAS_PATTERN_LOCAL_UV,
+            meshData.hasPatternLocalUvs() ? 1f : 0f);
         // Diagnostic body mask: bind-pose bounds for the normalisation plus the default state
         // (off, solar gold #FFB830 as the team colour). See setDebugPattern(int).
         shader.setUniformf(VatShaders.UNIFORM_LOCAL_MIN, localBounds[0], localBounds[1]);
@@ -391,7 +436,7 @@ public final class VatInstancedMesh implements Disposable {
     }
 
     /**
-     * Uploads a per-vertex float table (UVs, pattern coverage) into a dedicated static VBO. A
+     * Uploads a per-vertex float table (model UVs, pattern UVs) into a dedicated static VBO. A
      * separate buffer instead of widening the interleaved layout keeps an untextured, unpainted
      * mesh at exactly {@code 40} bytes per vertex: the attribute only exists when the mesh
      * actually carries the channel.
@@ -414,8 +459,8 @@ public final class VatInstancedMesh implements Disposable {
 
     /**
      * Builds the VAO. The static attributes come from {@link Mesh#bind(ShaderProgram)}; the five
-     * instance attributes are bound to the instance VBO with a divisor of 1 (one value per
-     * instance instead of per vertex).
+     * float instance attributes and the integer pattern mask are bound with a divisor of 1 (one
+     * value per instance instead of per vertex).
      */
     private void setupVao() {
         Gdx.gl30.glBindVertexArray(vaoHandle);
@@ -429,6 +474,7 @@ public final class VatInstancedMesh implements Disposable {
         bindInstanceAttribute(locRot,   1, OFFSET_ROT,   stride);
         bindInstanceAttribute(locScale, 2, OFFSET_SCALE, stride);
         bindInstanceAttribute(locTint,  4, OFFSET_TINT,  stride);
+        bindInstanceAttribute(locPaletteRow, 1, OFFSET_PALETTE_ROW, stride);
 
         // Per-vertex UV attribute (divisor 0 = one value per vertex, not per instance).
         if (uvVboHandle != 0) {
@@ -438,14 +484,29 @@ public final class VatInstancedMesh implements Disposable {
             Gdx.gl30.glVertexAttribDivisor(locUv, 0);
         }
 
-        // Per-vertex pattern coverage, same contract (divisor 0, one float per vertex).
-        if (patternVboHandle != 0) {
-            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, patternVboHandle);
-            Gdx.gl.glEnableVertexAttribArray(locPattern);
-            Gdx.gl.glVertexAttribPointer(locPattern,
+        // Dedicated version-12 pattern UV, same contract (divisor 0, two floats per vertex).
+        if (patternUvVboHandle != 0) {
+            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, patternUvVboHandle);
+            Gdx.gl.glEnableVertexAttribArray(locPatternUv);
+            Gdx.gl.glVertexAttribPointer(locPatternUv,
                 VatFormat.PATTERN_FLOATS_PER_VERTEX, GL20.GL_FLOAT, false, 0, 0);
-            Gdx.gl30.glVertexAttribDivisor(locPattern, 0);
+            Gdx.gl30.glVertexAttribDivisor(locPatternUv, 0);
         }
+
+        // Optional island-local planar UV, same divisor-0 contract.
+        if (patternLocalUvVboHandle != 0) {
+            Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, patternLocalUvVboHandle);
+            Gdx.gl.glEnableVertexAttribArray(locPatternLocalUv);
+            Gdx.gl.glVertexAttribPointer(locPatternLocalUv,
+                VatFormat.PATTERN_LOCAL_FLOATS_PER_VERTEX, GL20.GL_FLOAT, false, 0, 0);
+            Gdx.gl30.glVertexAttribDivisor(locPatternLocalUv, 0);
+        }
+
+        // Integer per-instance mask: glVertexAttribIPointer (not Pointer) keeps all 32 bits.
+        Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, patternMaskVboHandle);
+        Gdx.gl.glEnableVertexAttribArray(locPatternMask);
+        Gdx.gl30.glVertexAttribIPointer(locPatternMask, 1, GL20.GL_UNSIGNED_INT, 0, 0);
+        Gdx.gl30.glVertexAttribDivisor(locPatternMask, 1);
 
         Gdx.gl30.glBindVertexArray(0);
         gpuMesh.unbind(shader);
@@ -465,6 +526,7 @@ public final class VatInstancedMesh implements Disposable {
     /** Clears the instance list. Call once per frame before any {@link #add} call. */
     public void begin() {
         instanceBuffer.clear();
+        patternMaskBuffer.clear();
         currentInstanceCount = 0;
     }
 
@@ -474,17 +536,54 @@ public final class VatInstancedMesh implements Disposable {
      * @param frame fractional frame index, e.g. {@code 4.5} (see {@link VatAnimationData#frameAt})
      */
     public void add(float x, float y, float frame) {
-        add(x, y, frame, 0f, 1f, 1f, 1f, 1f, 1f, 1f);
+        add(x, y, frame, 0f, 1f, 1f, 1f, 1f, 1f, 1f,
+            defaultPatternMask, defaultPaletteRow);
     }
 
     /** Adds an instance with a rotation (radians) and a uniform scale. */
     public void add(float x, float y, float frame, float rotationRad, float scale) {
-        add(x, y, frame, rotationRad, scale, scale, 1f, 1f, 1f, 1f);
+        add(x, y, frame, rotationRad, scale, scale, 1f, 1f, 1f, 1f,
+            defaultPatternMask, defaultPaletteRow);
     }
 
     /**
-     * Adds a fully specified instance. All values are written straight into the streaming buffer;
-     * no matrix is built on the CPU.
+     * Adds an instance with a version-12 pattern layer mask and default rotation/scale/tint.
+     *
+     * @param patternMask bit {@code n} enables the layer whose stable bit is {@code n}
+     */
+    public void add(float x, float y, float frame, int patternMask) {
+        add(x, y, frame, 0f, 1f, 1f, 1f, 1f, 1f, 1f,
+            patternMask, defaultPaletteRow);
+    }
+
+    /** Adds an instance with an explicit pattern mask and palette row. */
+    public void add(float x, float y, float frame, int patternMask, int paletteRow) {
+        add(x, y, frame, 0f, 1f, 1f, 1f, 1f, 1f, 1f, patternMask, paletteRow);
+    }
+
+    /**
+     * Adds a fully specified instance without a pattern mask (equivalent to mask {@code 0}).
+     * Kept as a convenience overload for callers that predate version-12 patterns.
+     */
+    public void add(float x, float y, float frame, float rotationRad,
+                    float scaleX, float scaleY, float r, float g, float b, float a) {
+        add(x, y, frame, rotationRad, scaleX, scaleY, r, g, b, a,
+            defaultPatternMask, defaultPaletteRow);
+    }
+
+    /**
+     * Adds a fully specified instance including the version-12 pattern layer mask.
+     * Uses the default palette row.
+     */
+    public void add(float x, float y, float frame, float rotationRad,
+                    float scaleX, float scaleY, float r, float g, float b, float a,
+                    int patternMask) {
+        add(x, y, frame, rotationRad, scaleX, scaleY, r, g, b, a,
+            patternMask, defaultPaletteRow);
+    }
+
+    /**
+     * Adds a fully specified instance including the version-12 pattern mask and palette row.
      *
      * @param x           world X
      * @param y           world Y
@@ -496,9 +595,12 @@ public final class VatInstancedMesh implements Disposable {
      * @param g           tint green (0..1)
      * @param b           tint blue  (0..1)
      * @param a           tint alpha (0..1)
+     * @param patternMask bit {@code n} enables the version-12 layer whose stable bit is {@code n}
+     * @param paletteRow  palette row in {@link VatPatternAssets#paletteRows()} (0 = default)
      */
     public void add(float x, float y, float frame, float rotationRad,
-                    float scaleX, float scaleY, float r, float g, float b, float a) {
+                    float scaleX, float scaleY, float r, float g, float b, float a,
+                    int patternMask, int paletteRow) {
         if (currentInstanceCount >= maxInstances) {
             throw new IllegalStateException(
                 "VAT instance capacity (" + maxInstances + ") exceeded for '" + animation.name()
@@ -509,6 +611,8 @@ public final class VatInstancedMesh implements Disposable {
         instanceBuffer.put(rotationRad);
         instanceBuffer.put(scaleX).put(scaleY);
         instanceBuffer.put(r).put(g).put(b).put(a);
+        instanceBuffer.put(paletteRow);
+        patternMaskBuffer.put(patternMask);
         currentInstanceCount++;
     }
 
@@ -552,13 +656,20 @@ public final class VatInstancedMesh implements Disposable {
         } else {
             boneTexture.bind(4);
         }
-        // Unit 5 holds the optional pattern tile. Same rule: never leave the sampler pointing at
-        // an unknown texture, the u_hasPatternTexture switch keeps it unused when there is none.
-        if (patternTexture != null) {
-            patternTexture.bind(5);
+        // Units 5..11 hold the version-12 pattern atlas/masks/flows/palette. Without assets bind
+        // the bone texture so no sampler points at an unknown texture (the switch keeps them
+        // unused); a painted batch binds its shared asset set instead.
+        if (patternAssets != null) {
+            patternAssets.bindTextures();
         } else {
-            boneTexture.bind(5);
+            for (int unit = 5; unit <= 11; unit++) boneTexture.bind(unit);
         }
+
+        patternMaskBuffer.flip();
+        Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, patternMaskVboHandle);
+        Gdx.gl.glBufferSubData(GL20.GL_ARRAY_BUFFER, 0,
+            currentInstanceCount * Integer.BYTES, patternMaskBuffer);
+        Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, 0);
 
         Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, instanceVboHandle);
         Gdx.gl.glBufferSubData(GL20.GL_ARRAY_BUFFER, 0,
@@ -781,94 +892,77 @@ public final class VatInstancedMesh implements Disposable {
     }
 
     // ------------------------------------------------------------------------
-    // Surface pattern
+    // Version-12 surface pattern
     // ------------------------------------------------------------------------
 
     /**
-     * Turns the mesh's surface pattern <b>on</b> by supplying its tiled texture, or off with
-     * {@code null}.
+     * Hands the batch its shared pattern assets (atlas, masks, flow, palette) and uploads the
+     * immutable layer uniforms. Pass {@code null} to switch the pattern off.
      *
-     * <p>The tile is projected from the <b>rest pose</b> in the vertex shader
-     * ({@code v_localPos}) and multiplied by the per-vertex coverage of
-     * {@link VatMeshData#patternWeights()}, so a marking bends with the limbs instead of sliding
-     * over the screen. The texture must be created with {@code TextureWrap.Repeat} (the projection
-     * relies on the wrap for seamlessness); a mip-mapped texture additionally improves the
-     * zoomed-out look, which the shader's own footprint fade already covers.
+     * <p>The assets are <b>not</b> owned by this batch — one {@link VatPatternAssets} serves every
+     * animation batch of the export. A batch only paints when the mesh carries the dedicated
+     * {@code a_patternUv} channel; the per-instance mask (passed to {@link #add(float, float,
+     * float, int)} or the full overload) chooses the visible layers.
      *
-     * <p>Nothing is re-baked and no GL object is created: the texture is bound on unit 5 at draw
-     * time and the switch is one uniform. A mesh <b>without</b> the coverage channel simply has an
-     * {@code a_pattern} of 0 everywhere, so it stays visually unchanged even when a tile is set —
-     * which is what makes one shared tile usable for a whole faction.
-     *
-     * <p>The texture is <b>not</b> owned by this batch (see {@link #patternTexture()}).
-     *
-     * @param texture the repeating pattern tile, or {@code null} to switch the pattern off
+     * @param assets the shared pattern assets, or {@code null}
+     * @throws IllegalArgumentException when assets are given for a mesh without pattern UVs
      */
-    public void setPatternTexture(Texture texture) {
-        this.patternTexture = texture;
-        shader.bind();
-        shader.setUniformf(VatShaders.UNIFORM_HAS_PATTERN_TEXTURE, texture != null ? 1f : 0f);
+    public void setPatternAssets(VatPatternAssets assets) {
+        if (assets != null && !meshData.hasPatternUvs()) {
+            throw new IllegalArgumentException(
+                "The mesh has no a_patternUv channel; export it with pattern version 12 first.");
+        }
+        patternAssets = assets;
+        if (assets != null) {
+            assets.applyUniforms(shader);
+        } else {
+            shader.bind();
+            shader.setUniformf(VatShaders.UNIFORM_HAS_PATTERN_DATA, 0f);
+            shader.setUniformi(VatShaders.UNIFORM_PATTERN_LAYER_COUNT, 0);
+        }
+    }
+
+    /** The shared pattern assets this batch draws with, or {@code null}. */
+    public VatPatternAssets patternAssets() {
+        return patternAssets;
     }
 
     /**
-     * The pattern tile this batch projects (texture unit 5), or {@code null}. Owned by the caller —
-     * one tile is shared by every batch that uses the design, so it is never disposed here.
+     * Sets the mask the convenience {@code add(...)} overloads use. Use
+     * {@link PatternSetInfo#allLayerMask()} (or {@code -1} for all 32 bits) to enable every
+     * authored layer, or a subset for a faction/badge variant. Default {@code 0}.
      */
-    public Texture patternTexture() {
-        return patternTexture;
+    public void setDefaultPatternMask(int mask) {
+        defaultPatternMask = mask;
     }
 
-    /** True when a pattern tile is set <b>and</b> the mesh carries the coverage channel. */
+    /** Mask used by the convenience {@code add(...)} overloads. */
+    public int defaultPatternMask() {
+        return defaultPatternMask;
+    }
+
+    /** Sets the palette row used by the convenience {@code add(...)} overloads (default 0). */
+    public void setDefaultPaletteRow(int row) {
+        defaultPaletteRow = Math.max(0, row);
+    }
+
+    /** Palette row used by the convenience {@code add(...)} overloads. */
+    public int defaultPaletteRow() {
+        return defaultPaletteRow;
+    }
+
+    /** True when a pattern asset set is bound <b>and</b> the mesh carries pattern UVs. */
     public boolean hasPattern() {
-        return patternTexture != null && meshData.hasPatterns();
+        return patternAssets != null && meshData.hasPatternUvs();
     }
 
     /**
-     * Places the pattern's tile grid in <b>rest-pose space</b> — the editor's {@code Pattern} bone:
-     * its centre is the projection origin, its direction the first tile axis, and the spacing
-     * slider the size of one repeat.
-     *
-     * <p>Because everything is expressed in mesh units, the same call works for a mesh authored in
-     * metres and one authored in millimetres; the runtime never has to know which. The values are
-     * uniform-only, so changing the spacing while the game runs (a decal that grows with a building
-     * upgrade) costs no upload.
-     *
-     * @param originX pattern-bone centre X, in rest-pose units
-     * @param originY pattern-bone centre Y, in rest-pose units
-     * @param dirX    direction of the tile's first axis (need not be normalised, not (0,0))
-     * @param dirY    direction of the tile's first axis
-     * @param spacing mesh units per texture repeat ({@code > 0}; clamped to {@code 1e-4})
+     * Re-resolves the pattern palette after a live colour edit. The atlas stores indices, so no
+     * re-bake is needed; only the palette rows texture changes. The asset set is shared, so this
+     * affects every batch using it.
      */
-    public void setPatternProjection(float originX, float originY,
-                                     float dirX, float dirY, float spacing) {
-        shader.bind();
-        shader.setUniformf(VatShaders.UNIFORM_PATTERN_ORIGIN, originX, originY);
-        shader.setUniformf(VatShaders.UNIFORM_PATTERN_DIR, dirX, dirY);
-        shader.setUniformf(VatShaders.UNIFORM_PATTERN_SPACING, Math.max(spacing, 1e-4f));
-    }
-
-    /**
-     * Team colour a painted marking is pulled towards (default white). This is the one call a
-     * faction/owner change needs: {@code setPatternColor(team.r, team.g, team.b)}.
-     */
-    public void setPatternColor(float r, float g, float b) {
-        shader.bind();
-        shader.setUniformf(VatShaders.UNIFORM_PATTERN_COLOR, r, g, b);
-    }
-
-    /**
-     * Global strength of the pattern: {@code 0} hides every marking, {@code 1} is full paint
-     * (default). Use it for a fade-in on ownership capture instead of re-baking.
-     */
-    public void setPatternStrength(float strength) {
-        patternStrength = Math.max(0f, Math.min(1f, strength));
-        shader.bind();
-        shader.setUniformf(VatShaders.UNIFORM_PATTERN_STRENGTH, patternStrength);
-    }
-
-    /** Global pattern strength last passed to {@link #setPatternStrength(float)}. */
-    public float patternStrength() {
-        return patternStrength;
+    public void refreshPatternPalette(ColorPalette palette) {
+        if (patternAssets != null) patternAssets.updatePalette(palette);
     }
 
     /**
@@ -906,10 +1000,10 @@ public final class VatInstancedMesh implements Disposable {
         String[] names = {
             VatShaders.ATTR_POSITION, VatShaders.ATTR_COLOR,
             VatShaders.ATTR_BONE_IDS, VatShaders.ATTR_WEIGHTS,
-            VatShaders.ATTR_TEXCOORD, VatShaders.ATTR_PATTERN,
+            VatShaders.ATTR_TEXCOORD, VatShaders.ATTR_PATTERN_UV,
             VatShaders.ATTR_INSTANCE_POS, VatShaders.ATTR_INSTANCE_FRAME,
             VatShaders.ATTR_INSTANCE_ROT, VatShaders.ATTR_INSTANCE_SCALE,
-            VatShaders.ATTR_INSTANCE_TINT
+            VatShaders.ATTR_INSTANCE_TINT, VatShaders.ATTR_INSTANCE_PATTERN_MASK
         };
         Gdx.gl30.glBindVertexArray(vaoHandle);
         Gdx.app.log("VatInstancedMesh", String.format(
@@ -957,11 +1051,19 @@ public final class VatInstancedMesh implements Disposable {
             uv.put(0, uvVboHandle);
             Gdx.gl.glDeleteBuffers(1, uv);
         }
-        if (patternVboHandle != 0) {
-            IntBuffer pattern = BufferUtils.newIntBuffer(1);
-            pattern.put(0, patternVboHandle);
-            Gdx.gl.glDeleteBuffers(1, pattern);
+        if (patternUvVboHandle != 0) {
+            IntBuffer patternUv = BufferUtils.newIntBuffer(1);
+            patternUv.put(0, patternUvVboHandle);
+            Gdx.gl.glDeleteBuffers(1, patternUv);
         }
+        if (patternLocalUvVboHandle != 0) {
+            IntBuffer patternLocalUv = BufferUtils.newIntBuffer(1);
+            patternLocalUv.put(0, patternLocalUvVboHandle);
+            Gdx.gl.glDeleteBuffers(1, patternLocalUv);
+        }
+        IntBuffer maskVbo = BufferUtils.newIntBuffer(1);
+        maskVbo.put(0, patternMaskVboHandle);
+        Gdx.gl.glDeleteBuffers(1, maskVbo);
 
         IntBuffer vao = BufferUtils.newIntBuffer(1);
         vao.put(0, vaoHandle);

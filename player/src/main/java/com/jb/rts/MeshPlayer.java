@@ -20,9 +20,11 @@ import com.jb.rts.mesh.MetricUnit;
 import com.jb.rts.mesh.blend.ColorPalette;
 import com.jb.rts.mesh.blend.MeshExport;
 import com.jb.rts.mesh.blend.MeshExportLoader;
+import com.jb.rts.mesh.pattern.PatternSetInfo;
 import com.jb.rts.mesh.vat.VatAnimationData;
 import com.jb.rts.mesh.vat.VatInstancedMesh;
 import com.jb.rts.mesh.vat.VatMeshData;
+import com.jb.rts.mesh.vat.VatPatternAssets;
 import com.jb.rts.mesh.vat.VatPoseBaker;
 import com.jb.rts.mesh.vat.VatShaders;
 import com.jb.rts.player.AnimationBlend;
@@ -347,6 +349,15 @@ public class MeshPlayer extends PlayerScreen {
      * default; it is a preview of a team marking before the real one exists.
      */
     private int debugPattern = VatShaders.PATTERN_OFF;
+
+    /**
+     * Enabled version-12 layer bits for every drawn instance. Initialised to all authored layers
+     * after a load; the Pattern block toggles one bit at a time.
+     */
+    private int patternMask;
+
+    /** Global palette row used by all instances (0 = default, 1..3 = demo variants). */
+    private int patternPaletteRow;
     /**
      * Pan offset in world coordinates (added to the camera's target position) and the left-drag
      * gesture that moves it — shared by {@link #updateCamera()} and {@link MeshPlayerInput}.
@@ -869,6 +880,9 @@ public class MeshPlayer extends PlayerScreen {
         // The diagnostic body mask is re-applied every frame: a crossfade swaps in a freshly built
         // batch (which starts at PATTERN_OFF), and an unchanged mode costs an int comparison.
         group.setDebugPattern(debugPattern);
+        // Per-instance mask/row are defaults of the convenience add(...) overloads below.
+        group.setDefaultPatternMask(patternMask);
+        group.setDefaultPaletteRow(patternPaletteRow);
         group.begin();
         for (int i = 0; i < instances.size(); i++) {
             group.add(instances.x(i), instances.y(i), frame, 0f, instances.scale(i));
@@ -913,13 +927,14 @@ public class MeshPlayer extends PlayerScreen {
         paletteColors.clear();
         paletteNames.clear();
         String note = null;
-        if (export == null) {
+        ColorPalette palette = currentPalette();
+        if (palette == null) {
             note = "This file carries no colour palette.";
         } else {
-            for (int i = 0; i < export.palette.size(); i++) {
-                paletteColors.add(new Color(export.palette.red(i), export.palette.green(i),
-                    export.palette.blue(i), export.palette.alpha(i)));
-                paletteNames.add(paletteTitle(export.palette, i));
+            for (int i = 0; i < palette.size(); i++) {
+                paletteColors.add(new Color(palette.red(i), palette.green(i),
+                    palette.blue(i), palette.alpha(i)));
+                paletteNames.add(paletteTitle(palette, i));
             }
             if (paletteColors.isEmpty()) {
                 note = "This export defines no colours.";
@@ -930,6 +945,12 @@ public class MeshPlayer extends PlayerScreen {
         if (controls != null) controls.setPalette(paletteColors, paletteNames, note);
     }
 
+    /** Palette that edits should write to: the JSON export's or a {@code .vat} sidecar's copy. */
+    private ColorPalette currentPalette() {
+        if (export != null) return export.palette;
+        return clipLoader != null ? clipLoader.palette() : null;
+    }
+
     /**
      * Pushes the (edited) palette into every VAT batch of the loaded export.
      *
@@ -938,13 +959,72 @@ public class MeshPlayer extends PlayerScreen {
      * run on every tick of a colour-picker drag and only the affected mesh parts change colour.</p>
      */
     private void refreshPalette() {
-        if (export == null) return;
+        ColorPalette palette = currentPalette();
+        if (palette == null) return;
         for (PlayerClip anim : anims) {
-            if (anim.group != null) anim.group.refreshPalette(export.palette);
+            if (anim.group != null) {
+                anim.group.refreshPalette(palette);
+                // The pattern atlas stores indices; its 256-wide row 0 must be re-uploaded too.
+                anim.group.refreshPatternPalette(palette);
+            }
         }
         // The blend preview bakes its own colour strip from the two clips (it has no palette
         // indexes of its own): drop it, the next rendered frame re-blends with the edited colours.
         blend.clear();
+    }
+
+    /**
+     * Builds the three demo palette rows sharing the default index atlas. Row 0 is the authored
+     * palette; rows 1..3 are deliberately simple recolours so a team/oil/reserve variant can be
+     * compared in one shot. Called after a load only — the variants are not rebuilt during a live
+     * colour drag, which keeps the picker allocation-free.
+     */
+    private void buildDemoPaletteRows() {
+        VatPatternAssets assets = clipLoader != null ? clipLoader.pattern() : null;
+        ColorPalette base = currentPalette();
+        if (assets == null || base == null) return;
+        assets.updatePalette(0, base);
+        if (assets.paletteRows() > 1) {
+            assets.updatePalette(1, tintPalette(base, 0.25f, 0.55f, 1.0f));
+        }
+        if (assets.paletteRows() > 2) {
+            assets.updatePalette(2, tintPalette(base, 0.55f, 0.42f, 0.20f));
+        }
+        if (assets.paletteRows() > 3) {
+            assets.updatePalette(3, tintPalette(base, 0.85f, 0.90f, 0.95f));
+        }
+    }
+
+    /**
+     * Returns a copy of {@code source} with every RGB channel mixed toward {@code tint} while
+     * alpha is preserved. Used only when a file is loaded, so the temporary palettes are fine.
+     */
+    private static ColorPalette tintPalette(ColorPalette source, float tr, float tg, float tb) {
+        ColorPalette variant = new ColorPalette();
+        for (int i = 0; i < source.size(); i++) {
+            variant.addColor(source.name(i),
+                source.red(i) * 0.35f + tr * 0.65f,
+                source.green(i) * 0.35f + tg * 0.65f,
+                source.blue(i) * 0.35f + tb * 0.65f,
+                source.alpha(i));
+        }
+        return variant;
+    }
+
+    /**
+     * Pushes mask/row and the per-layer checkbox state into the panel after a load or when a
+     * checkbox changed. Kept in one place so the panel never drifts from the shader state.
+     */
+    private void syncPatternControls() {
+        if (controls == null) return;
+        VatPatternAssets assets = clipLoader != null ? clipLoader.pattern() : null;
+        PatternSetInfo info = assets != null ? assets.info() : null;
+        int rows = assets != null ? assets.paletteRows() : 0;
+        if (info == null) {
+            controls.setPattern(null, 0, 1, 0);
+            return;
+        }
+        controls.setPattern(info, patternMask, Math.max(1, rows), patternPaletteRow);
     }
 
     /**
@@ -1360,12 +1440,14 @@ public class MeshPlayer extends PlayerScreen {
         if (!loadClips(path)) {
             instances = InstanceField.empty();
             loadPalette();
+            syncPatternControls();
             if (controls != null) controls.setStatus("Could not load the file.");
             rebuildFsm();
             return;
         }
 
         loadPalette();
+        syncPatternControls();
         rebuildInstanceField();
         if (controls != null) {
             controls.setStatus(anims.isEmpty() ? "No animations in this file."
@@ -1428,6 +1510,10 @@ public class MeshPlayer extends PlayerScreen {
             boundsMinZ = clipLoader.boundsMinZ();
             boundsMaxZ = clipLoader.boundsMaxZ();
             loaded = true;
+            VatPatternAssets patternAssets = clipLoader.pattern();
+            patternMask = patternAssets != null ? patternAssets.info().allLayerMask() : 0;
+            patternPaletteRow = 0;
+            buildDemoPaletteRows();
             return true;
         } catch (RuntimeException e) {
             loadError = e.getMessage() != null ? e.getMessage() : e.toString();
@@ -1700,9 +1786,26 @@ public class MeshPlayer extends PlayerScreen {
 
         @Override
         public void paletteColorChanged(int index, Color color) {
-            if (export == null || index < 0 || index >= export.palette.size()) return;
-            export.palette.setColor(index, color.r, color.g, color.b, color.a);
+            ColorPalette palette = currentPalette();
+            if (palette == null || index < 0 || index >= palette.size()) return;
+            palette.setColor(index, color.r, color.g, color.b, color.a);
             refreshPalette();
+        }
+
+        @Override
+        public void patternLayerToggled(int bit, boolean enabled) {
+            if (enabled) {
+                patternMask |= 1 << bit;
+            } else {
+                patternMask &= ~(1 << bit);
+            }
+            if (controls != null) controls.setPatternMask(patternMask);
+        }
+
+        @Override
+        public void patternPaletteRowChanged(int row) {
+            patternPaletteRow = Math.max(0, row);
+            if (controls != null) controls.setPatternPaletteRow(patternPaletteRow);
         }
     }
 

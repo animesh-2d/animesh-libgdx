@@ -37,13 +37,13 @@ import com.jb.rts.mesh.blend.ColorPalette;
  * fragment shader samples the model texture instead of {@code a_color} when the batch was built
  * with one.
  *
- * <h3>Pattern coverage (optional)</h3>
- * A mesh whose surface was painted with the editor's pattern system carries one extra
- * {@code 0..1} value per expanded vertex ({@link #patternWeights()}). It is uploaded as a third
- * static VBO ({@code a_pattern}) that only exists when the channel is present, so a mesh without
- * a pattern keeps the exact {@value VatFormat#FLOATS_PER_VERTEX}-float layout. The fragment shader
- * multiplies the value with a <b>tiled texture projected from the rest pose</b>, which is what
- * makes a marking bend with the limbs instead of sliding over the screen.
+ * <h3>Pattern UVs (optional)</h3>
+ * A mesh painted with the editor's version-12 pattern system carries one dedicated
+ * {@code a_patternUv} pair per expanded vertex ({@link #patternUvs()}). The UV table is uploaded as
+ * its own static VBO, so a mesh without a pattern keeps the exact
+ * {@value VatFormat#FLOATS_PER_VERTEX}-float layout and every older {@code .vat} file stays valid.
+ * The fragment shader projects the palette-index atlas and the coverage/flow maps through this
+ * pair; layer toggling is per instance ({@code a_instancePatternMask}).
  *
  * <h3>Palette indexes (optional)</h3>
  * The colours are resolved from the export's {@code ColorPalette} at bake time, but the
@@ -68,8 +68,10 @@ public final class VatMeshData {
     private final boolean[] stepVertices; // true = snap the frame (attachment geometry)
     private final float[] uvs;          // 2 per vertex (u, v) or empty: no model texture
     private final int[]   paletteIndices; // 1 palette index per vertex, or empty: not palette-driven
-    /** 1 coverage value per vertex, or empty: the mesh carries no surface pattern. */
-    private final float[] patternWeights;
+    /** 1 UV pair per vertex (u, v) for the version-12 pattern projection, or empty: no pattern. */
+    private final float[] patternUvs;
+    /** Optional island-local planar UV pair per vertex, or empty: legacy packed fallback. */
+    private final float[] patternLocalUvs;
     private final int vertexCount;
 
     /**
@@ -145,28 +147,40 @@ public final class VatMeshData {
     }
 
     /**
-     * Creates mesh data with the optional per-vertex <b>pattern coverage</b> channel.
+     * Creates mesh data with the optional per-vertex <b>pattern UV</b> channel.
      *
-     * <p>{@code patternWeights} holds one {@code 0..1} value per expanded vertex — the
-     * "how much of this corner is painted" mask the fragment shader multiplies with the
-     * projected, tiled pattern texture. {@code 0} is the neutral value and the one an older
-     * export deserialises to: such a mesh draws exactly like one without the channel.
+     * <p>{@code patternUvs} holds one {@code (u, v)} pair per expanded vertex — the dedicated
+     * {@code a_patternUv} stream introduced by export version 12. The values address the packed
+     * per-object UV island; the layer renderer samples coverage, flow and atlas textures through
+     * them. {@code null} (or an empty table) means "this mesh paints no pattern" and is what older
+     * exports deserialise to.
      *
-     * <p>Like the UV table it is <b>not</b> part of the interleaved layout: it is uploaded as
-     * its own static VBO ({@code a_pattern}, {@link VatFormat#PATTERN_FLOATS_PER_VERTEX} float
-     * per vertex) that only exists when the mesh actually paints a pattern, so every previously
-     * baked mesh keeps its exact vertex footprint. The values are clamped and written into a
-     * private copy, because the caller's array typically belongs to a file loader that hands the
-     * same buffer to several clip builds.
+     * <p>Like the model-UV table it is <b>not</b> part of the interleaved layout: it is uploaded as
+     * its own static VBO ({@code a_patternUv}, {@link VatFormat#PATTERN_FLOATS_PER_VERTEX} floats
+     * per vertex), so every previously baked mesh keeps its exact vertex footprint. Non-finite
+     * components become {@code 0} and the caller's array is copied.
      *
-     * @param patternWeights {@code vertexCount} coverage values, or {@code null} for "no pattern"
+     * @param patternUvs {@code 2 * vertexCount} floats ({@code u, v} per expanded vertex), or
+     *                   {@code null} for "no pattern"
      * @throws IllegalArgumentException when the table is non-empty but does not describe every
      *         vertex
      */
     public VatMeshData(float[] positions, float[] colors,
                        int[] boneIds, float[] weights, int[] sourceVertex,
                        String[] boneNames, boolean[] stepVertices, float[] uvs,
-                       int[] paletteIndices, float[] patternWeights) {
+                       int[] paletteIndices, float[] patternUvs) {
+        this(positions, colors, boneIds, weights, sourceVertex, boneNames,
+            stepVertices, uvs, paletteIndices, patternUvs, null);
+    }
+
+    /**
+     * Full form with the optional island-local planar UV table. Both pattern tables are optional;
+     * a present table must describe every expanded vertex.
+     */
+    public VatMeshData(float[] positions, float[] colors,
+                       int[] boneIds, float[] weights, int[] sourceVertex,
+                       String[] boneNames, boolean[] stepVertices, float[] uvs,
+                       int[] paletteIndices, float[] patternUvs, float[] patternLocalUvs) {
         if (positions == null || colors == null || boneIds == null || weights == null) {
             throw new IllegalArgumentException("VAT mesh arrays must not be null.");
         }
@@ -215,13 +229,23 @@ public final class VatMeshData {
                 "paletteIndices length must be vertexCount = " + count + ", was "
                     + paletteIndices.length);
         }
-        // Pattern coverage is optional as well. A present table must describe every vertex:
-        // a partial one would paint a marking up to an arbitrary corner and stop.
-        if (patternWeights != null && patternWeights.length != 0
-                && patternWeights.length != count) {
+        // Pattern UVs are optional as well. A present table must describe every vertex: a partial
+        // one would project a garbage atlas rectangle across arbitrary triangles.
+        if (patternUvs != null && patternUvs.length != 0
+                && patternUvs.length != count * VatFormat.PATTERN_FLOATS_PER_VERTEX) {
             throw new IllegalArgumentException(
-                "patternWeights length must be vertexCount = " + count + ", was "
-                    + patternWeights.length);
+                "patternUvs length must be vertexCount*" + VatFormat.PATTERN_FLOATS_PER_VERTEX
+                    + " = " + (count * VatFormat.PATTERN_FLOATS_PER_VERTEX) + ", was "
+                    + patternUvs.length);
+        }
+        if (patternLocalUvs != null && patternLocalUvs.length != 0
+                && patternLocalUvs.length
+                    != count * VatFormat.PATTERN_LOCAL_FLOATS_PER_VERTEX) {
+            throw new IllegalArgumentException(
+                "patternLocalUvs length must be vertexCount*"
+                    + VatFormat.PATTERN_LOCAL_FLOATS_PER_VERTEX + " = "
+                    + (count * VatFormat.PATTERN_LOCAL_FLOATS_PER_VERTEX) + ", was "
+                    + patternLocalUvs.length);
         }
 
         this.positions = positions;
@@ -234,7 +258,8 @@ public final class VatMeshData {
         this.uvs = uvs != null ? uvs : new float[0];
         this.paletteIndices = paletteIndices != null
             ? paletteIndices.clone() : new int[0];
-        this.patternWeights = clampCoverage(patternWeights);
+        this.patternUvs = sanitizePatternUvs(patternUvs);
+        this.patternLocalUvs = sanitizePatternUvs(patternLocalUvs);
         this.vertexCount = count;
 
         validateInfluences();
@@ -335,22 +360,37 @@ public final class VatMeshData {
     }
 
     /**
-     * Per-vertex <b>pattern coverage</b>: {@value VatFormat#PATTERN_FLOATS_PER_VERTEX} value
-     * ({@code 0..1}) per expanded vertex, or an empty array when the mesh paints no pattern.
-     * Uploaded by {@link VatInstancedMesh} as its own static VBO ({@code a_pattern}). Do not
+     * Per-vertex <b>pattern UV</b>: {@value VatFormat#PATTERN_FLOATS_PER_VERTEX} floats
+     * ({@code u, v}) per expanded vertex, or an empty array when the mesh paints no pattern.
+     * Uploaded by {@link VatInstancedMesh} as its own static VBO ({@code a_patternUv}). Do not
      * modify.
      */
-    public float[] patternWeights() {
-        return patternWeights;
+    public float[] patternUvs() {
+        return patternUvs;
     }
 
     /**
-     * True when this mesh carries a pattern-coverage channel. Such a batch uploads the
-     * {@code a_pattern} attribute and the fragment shader projects the batch's pattern texture
-     * onto the rest pose, multiplied by these values.
+     * True when this mesh carries the dedicated {@code a_patternUv} channel. Such a batch uploads
+     * the attribute; layer textures and the 32-bit per-instance mask decide what is drawn.
      */
-    public boolean hasPatterns() {
-        return patternWeights.length == vertexCount && vertexCount > 0;
+    public boolean hasPatternUvs() {
+        return patternUvs.length == vertexCount * VatFormat.PATTERN_FLOATS_PER_VERTEX
+            && vertexCount > 0;
+    }
+
+    /**
+     * Per-vertex island-local planar UV ({@link VatFormat#PATTERN_LOCAL_FLOATS_PER_VERTEX}
+     * floats per expanded vertex), or an empty array for legacy v12 exports. Uploaded as its own
+     * optional static VBO ({@code a_patternLocalUv}).
+     */
+    public float[] patternLocalUvs() {
+        return patternLocalUvs;
+    }
+
+    /** True when the additive island-local planar channel is present. */
+    public boolean hasPatternLocalUvs() {
+        return patternLocalUvs.length == vertexCount * VatFormat.PATTERN_LOCAL_FLOATS_PER_VERTEX
+            && vertexCount > 0;
     }
 
     /** Returns the zero-based index of {@code name} in the bone table, or {@code -1}. */
@@ -427,19 +467,18 @@ public final class VatMeshData {
     }
 
     /**
-     * Sanitizes the pattern-coverage table: copies it (the array usually belongs to a file loader
-     * that hands the same buffer to several clip builds), clamps every value to {@code 0..1} and
-     * maps a non-finite value to {@code 0}. The fragment shader never has to guard against bad
-     * data — a NaN coverage would otherwise smear the marking across the whole mesh.
+     * Sanitizes the pattern-UV table: copies it (the array usually belongs to a file loader that
+     * hands the same buffer to several clip builds) and maps a non-finite component to {@code 0}.
+     * A NaN UV would otherwise sample the atlas at an undefined texel.
      *
-     * @return a fresh clamped copy, or an empty array when there is no channel
+     * @return a fresh copy, or an empty array when there is no channel
      */
-    private static float[] clampCoverage(float[] src) {
+    private static float[] sanitizePatternUvs(float[] src) {
         if (src == null || src.length == 0) return new float[0];
         float[] out = new float[src.length];
         for (int i = 0; i < src.length; i++) {
             float v = src[i];
-            out[i] = Float.isFinite(v) ? Math.max(0f, Math.min(1f, v)) : 0f;
+            out[i] = Float.isFinite(v) ? v : 0f;
         }
         return out;
     }

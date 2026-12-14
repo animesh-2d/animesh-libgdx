@@ -42,18 +42,27 @@ import java.util.List;
  * <p>All scalars are big-endian (written with {@link DataOutputStream}). The matrix block is the
  * exact array that is uploaded to the GPU — no conversion happens at load time.
  *
- * <h3>Optional pattern coverage section</h3>
+ * <h3>Optional pattern UV section (version 12)</h3>
  * A mesh painted in the editor appends one <b>trailing</b> section after the payload (after every
  * clip in the multi-clip container):
  * <pre>
- *  int    marker   {@link VatFormat#PATTERN_MARKER}  ('P','A','T','1')
+ *  int    marker   {@link VatFormat#PATTERN_MARKER}  ('P','A','T','2')
  *  int    count    must equal the header's vertexCount
- *  float  coverage count entries, {@code 0..1} per expanded vertex ({@code a_pattern})
+ *  float  uv       2*count entries, {@code u, v} per expanded vertex ({@code a_patternUv})
  * </pre>
- * The section is purely additive: an unpainted mesh writes nothing (so its file is byte-identical to
- * a pre-pattern bake) and an older reader stops after the payload and ignores it. Readers of this
- * build detect the marker and skip any trailing bytes they do not know, which leaves room for later
- * sections without another version bump.
+ * The section is purely additive: an unpainted mesh writes nothing (so its file is byte-identical
+ * to a pre-pattern bake) and an older reader stops after the payload and ignores it. A painted mesh
+ * may append a second {@code PAT3} block with island-local planar UVs (same header shape, 2 floats
+ * per vertex); the reader consumes any sequence of known trailing blocks. The legacy
+ * {@code PAT1} coverage block is still recognised and skipped, so a v0.10 bake loads unchanged
+ * (without a pattern). Readers of this build detect the marker and skip any trailing bytes they do
+ * not know, which leaves room for later sections without another version bump.
+ *
+ * <p>The layer/flow metadata and the mask/atlas PNGs are not part of the binary container; they
+ * live in the export JSON and its sidecars ({@code PatternSetInfo} +
+ * {@code VatPatternAssets}). A baked {@code .vat} gets the compact {@code <mesh>.pattern.json}
+ * sidecar from the editor so it can be loaded the same way. This keeps the runtime mesh stream
+ * independent of the editor's authoring data.
  *
  * <h3>Attachment switches need no mask block</h3>
  * The container stores no per-frame step mask and it does not need one: the mesheditor marks an
@@ -295,8 +304,9 @@ public final class VatFile {
             for (int i = 0; i < boneIds.length; i++) boneIds[i] = in.readInt();
             float[] weights = readFloats(in, vertexCount * influences);
 
+            PatternSections sections = readPatternSections(in, vertexCount, sourceName);
             VatMeshData mesh = new VatMeshData(positions, colors, boneIds, weights, null, boneNames,
-                null, null, null, readPatternSection(in, vertexCount, sourceName));
+                null, null, null, sections.patternUvs, sections.patternLocalUvs);
             VatAnimationData animation = new VatAnimationData(
                 animationName, boneCount, frameCount, fps,
                 (flags & VatFormat.FLAG_LOOPING) != 0, frameTimes, matrices);
@@ -369,8 +379,9 @@ public final class VatFile {
                     (flags & VatFormat.FLAG_LOOPING) != 0, times, matrices));
             }
             // The optional pattern section sits after every clip, so it is read last.
+            PatternSections sections = readPatternSections(in, vertexCount, sourceName);
             VatMeshData mesh = new VatMeshData(positions, colors, boneIds, weights, null, boneNames,
-                null, null, null, readPatternSection(in, vertexCount, sourceName));
+                null, null, null, sections.patternUvs, sections.patternLocalUvs);
             return new FileContent(mesh, animations);
         } catch (IOException e) {
             throw new GdxRuntimeException("Failed to read VAT container " + sourceName + ".", e);
@@ -418,44 +429,81 @@ public final class VatFile {
     }
 
     /**
-     * Appends the optional pattern section when the mesh carries coverage.
+     * Appends the optional pattern-UV section when the mesh carries one.
      *
      * <p>Nothing is written for an unpainted mesh, which is what keeps a pattern-free bake
      * byte-identical to the pre-pattern format.
      */
     private static void writePatternSection(DataOutputStream out, VatMeshData mesh)
             throws IOException {
-        if (!mesh.hasPatterns()) return;
-        out.writeInt(VatFormat.PATTERN_MARKER);
-        out.writeInt(mesh.vertexCount());
-        for (float v : mesh.patternWeights()) out.writeFloat(v);
+        if (mesh.hasPatternUvs()) {
+            out.writeInt(VatFormat.PATTERN_MARKER);
+            out.writeInt(mesh.vertexCount());
+            for (float v : mesh.patternUvs()) out.writeFloat(v);
+        }
+        if (mesh.hasPatternLocalUvs()) {
+            out.writeInt(VatFormat.PATTERN_LOCAL_MARKER);
+            out.writeInt(mesh.vertexCount());
+            for (float v : mesh.patternLocalUvs()) out.writeFloat(v);
+        }
     }
 
     /**
-     * Reads the trailing pattern section if the buffer still has one, else returns {@code null}
-     * (= no pattern, the neutral state every pre-pattern file loads as).
-     *
-     * <p>Design notes:
-     * <ul>
-     *   <li>Readers stop after the known payload, so a file without the section simply has no bytes
-     *       left — that is the whole "absent" check.</li>
-     *   <li>A trailing block with a <b>different</b> marker is a section from a newer writer: it is
-     *       ignored instead of failing, so the file stays readable after a future addition.</li>
-     *   <li>A count that disagrees with the header is corruption: the coverage would paint the wrong
-     *       vertices, so it fails loudly.</li>
-     * </ul>
+     * Reads the optional trailing pattern sections. {@code PAT1} is skipped, {@code PAT2} carries
+     * the packed pattern UVs and {@code PAT3} the additive island-local planar UVs. An unknown
+     * marker stops the scan (a newer writer's section cannot be sized here).
      */
-    private static float[] readPatternSection(DataInputStream in, int vertexCount,
-                                              String sourceName) throws IOException {
-        if (in.available() < 8) return null;
-        int marker = in.readInt();
-        if (marker != VatFormat.PATTERN_MARKER) return null;
-        int count = in.readInt();
-        if (count != vertexCount) {
-            throw new GdxRuntimeException("VAT " + sourceName + " declares " + count
-                + " pattern values for " + vertexCount + " vertices.");
+    private static PatternSections readPatternSections(DataInputStream in, int vertexCount,
+                                                       String sourceName) throws IOException {
+        float[] patternUvs = null;
+        float[] patternLocalUvs = null;
+        while (in.available() >= 8) {
+            int marker = in.readInt();
+            int count = in.readInt();
+            if (marker == VatFormat.PATTERN_MARKER_V1) {
+                if (count != vertexCount) {
+                    throw new GdxRuntimeException("VAT " + sourceName + " declares " + count
+                        + " legacy pattern values for " + vertexCount + " vertices.");
+                }
+                skipFloats(in, count);
+                continue;
+            }
+            if (marker == VatFormat.PATTERN_MARKER) {
+                if (count != vertexCount) {
+                    throw new GdxRuntimeException("VAT " + sourceName + " declares " + count
+                        + " pattern UVs for " + vertexCount + " vertices.");
+                }
+                patternUvs = readFloats(in,
+                    count * VatFormat.PATTERN_FLOATS_PER_VERTEX);
+                continue;
+            }
+            if (marker == VatFormat.PATTERN_LOCAL_MARKER) {
+                if (count != vertexCount) {
+                    throw new GdxRuntimeException("VAT " + sourceName + " declares " + count
+                        + " planar UVs for " + vertexCount + " vertices.");
+                }
+                patternLocalUvs = readFloats(in,
+                    count * VatFormat.PATTERN_LOCAL_FLOATS_PER_VERTEX);
+                continue;
+            }
+            // Unknown trailing section from a newer writer: leave the known data untouched.
+            break;
         }
-        return readFloats(in, count);
+        return new PatternSections(patternUvs, patternLocalUvs);
+    }
+
+    private static final class PatternSections {
+        final float[] patternUvs;
+        final float[] patternLocalUvs;
+
+        PatternSections(float[] patternUvs, float[] patternLocalUvs) {
+            this.patternUvs = patternUvs;
+            this.patternLocalUvs = patternLocalUvs;
+        }
+    }
+
+    private static void skipFloats(DataInputStream in, int count) throws IOException {
+        for (int i = 0; i < count; i++) in.readFloat();
     }
 
     private static float[] readFloats(DataInputStream in, int count) throws IOException {

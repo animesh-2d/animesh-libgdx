@@ -487,6 +487,15 @@ public abstract class ControlPanel {
      * @return the check box (e.g. for {@code setChecked} from a keyboard shortcut)
      */
     protected CheckBox checkBox(String label, boolean checked, BooleanListener listener) {
+        return checkBox(form, label, checked, listener);
+    }
+
+    /**
+     * Adds a check box row to an arbitrary table (a panel sub-section that is not the main form).
+     * Same listener contract as {@link #checkBox(String, boolean, BooleanListener)}.
+     */
+    protected CheckBox checkBox(Table table, String label, boolean checked,
+                                BooleanListener listener) {
         CheckBox box = new CheckBox(label, skin);
         box.setChecked(checked);
         // The skin's checkbox drawables are 1×1 px textures: stretch the glyph and give it a size,
@@ -499,7 +508,7 @@ public abstract class ControlPanel {
                 listener.changed(box.isChecked());
             }
         });
-        form.add(box).colspan(COLUMNS).left().padTop(2f).padBottom(2f).row();
+        table.add(box).colspan(COLUMNS).left().padTop(2f).padBottom(2f).row();
         return box;
     }
 

@@ -5,6 +5,7 @@ import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.Texture.TextureFilter;
 import com.jb.rts.mesh.blend.BlendableMesh;
+import com.jb.rts.mesh.blend.ColorPalette;
 import com.jb.rts.mesh.blend.MeshExport;
 import com.jb.rts.mesh.blend.MeshExportLoader;
 import com.jb.rts.mesh.blend.MeshSkin;
@@ -16,6 +17,7 @@ import com.jb.rts.mesh.vat.VatFormat;
 import com.jb.rts.mesh.vat.VatInstancedMesh;
 import com.jb.rts.mesh.vat.VatMeshData;
 import com.jb.rts.mesh.vat.VatPoseBaker;
+import com.jb.rts.mesh.vat.VatPatternAssets;
 import com.jb.rts.mesh.vat.VatSkinBaker;
 import com.jb.rts.mesh.vat.VatVertexOffsetBaker;
 
@@ -74,6 +76,7 @@ public final class MeshClipLoader {
     }
 
     private final Texture exportTexture;
+    private final VatPatternAssets exportPattern;
     private final MeshExport export;
     private final VatMeshData vatMesh;
     private final List<PlayerClip> clips;
@@ -92,6 +95,7 @@ public final class MeshClipLoader {
         if (isVatPath(path)) {
             VatFile.FileContent content = VatFile.loadAll(MeshFileResolver.handleFor(path));
             this.exportTexture = null;
+            this.exportPattern = loadVatPattern(path);
             this.export = null;
             this.vatMesh = content.mesh();
             List<PlayerClip> result = new ArrayList<>();
@@ -100,6 +104,7 @@ public final class MeshClipLoader {
                     new VatInstancedMesh(vatMesh, animation, copies), null));
             }
             this.clips = result;
+            attachPattern();
             Gdx.app.log("MeshClipLoader", "VAT file: " + vatMesh.vertexCount() + " vertices, "
                 + content.animations().size() + " clip(s)");
         } else {
@@ -112,9 +117,11 @@ public final class MeshClipLoader {
             }
             convertExportToWorldYUp(loaded);
             this.exportTexture = loadExportTexture(path, loaded);
+            this.exportPattern = loadExportPattern(path, loaded);
             this.export = loaded;
             this.vatMesh = null;
             this.clips = buildClips(loaded, copies);
+            attachPattern();
             Gdx.app.log("MeshClipLoader", loaded.skin != null
                 ? "JSON export: " + loaded.skin.boneCount() + " bone row(s), "
                     + loaded.skinClips.size() + " baked clip(s)"
@@ -143,6 +150,21 @@ public final class MeshClipLoader {
         return exportTexture;
     }
 
+    /** The export's pattern assets, or {@code null} when it has none (owned by this loader). */
+    public VatPatternAssets pattern() {
+        return exportPattern;
+    }
+
+    /**
+     * Palette used by the loaded file, or {@code null}. JSON exports expose their
+     * {@link MeshExport#palette}; a {@code .vat} sidecar carries its palette through
+     * {@link VatPatternAssets#sourcePalette()}.
+     */
+    public ColorPalette palette() {
+        if (export != null) return export.palette;
+        return exportPattern != null ? exportPattern.sourcePalette() : null;
+    }
+
     /** {@code [minX, minY, maxX, maxY]} of the loaded geometry. */
     public float[] bounds() {
         return bounds;
@@ -163,9 +185,10 @@ public final class MeshClipLoader {
         return path != null && path.toLowerCase(java.util.Locale.ROOT).endsWith(".vat");
     }
 
-    /** Releases the export texture; the clip batches are freed by whoever owns them. */
+    /** Releases the export texture and pattern assets; clip batches are freed by their owner. */
     public void dispose() {
         if (exportTexture != null) exportTexture.dispose();
+        if (exportPattern != null) exportPattern.dispose();
     }
 
     // ------------------------------------------------------------------ texture
@@ -200,6 +223,60 @@ public final class MeshClipLoader {
         return texture;
     }
 
+    /**
+     * Loads the version-12 pattern assets named by an export. A missing sidecar never aborts the
+     * load: the mesh still plays with its palette colours, and the warning names the file.
+     */
+    /**
+     * Loads the {@code <mesh>.pattern.json} sidecar written next to a baked {@code .vat}. The
+     * binary file carries the UV stream; this sidecar carries layer metadata and the palette.
+     */
+    private static VatPatternAssets loadVatPattern(String path) {
+        FileHandle vat = MeshFileResolver.handleFor(path);
+        String name = vat.name();
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        String base = lower.endsWith(".vat")
+            ? name.substring(0, name.length() - 4) : name;
+        FileHandle sidecar = vat.parent().child(base + ".pattern.json");
+        if (!sidecar.exists()) return null;
+        try {
+            return VatPatternAssets.load(sidecar);
+        } catch (RuntimeException ex) {
+            Gdx.app.error("MeshClipLoader", "Pattern sidecar '" + sidecar.name()
+                + "' could not be loaded (" + ex.getMessage() + ") - drawing without patterns.");
+            return null;
+        }
+    }
+
+    private static VatPatternAssets loadExportPattern(String exportPath, MeshExport e) {
+        if (!e.hasPatterns()) return null;
+        FileHandle json = MeshFileResolver.handleFor(exportPath);
+        try {
+            VatPatternAssets assets = VatPatternAssets.load(e.pattern, json.parent(), e.palette);
+            if (assets != null && Gdx.app != null) {
+                Gdx.app.log("MeshClipLoader", "Pattern: " + assets.layerCount() + " layer(s), "
+                    + assets.masks().getDepth() + " mask slice(s)");
+            }
+            return assets;
+        } catch (RuntimeException ex) {
+            Gdx.app.error("MeshClipLoader", "Pattern assets of '"
+                + MeshFileResolver.shortName(exportPath) + "' could not be loaded ("
+                + ex.getMessage() + ") - drawing without patterns.");
+            return null;
+        }
+    }
+
+    /** Hands the shared pattern assets to every batch whose mesh carries {@code a_patternUv}. */
+    private void attachPattern() {
+        if (exportPattern == null) return;
+        int allLayers = exportPattern.info().allLayerMask();
+        for (PlayerClip clip : clips) {
+            if (clip.group == null || !clip.group.meshData().hasPatternUvs()) continue;
+            clip.group.setPatternAssets(exportPattern);
+            clip.group.setDefaultPatternMask(allLayers);
+        }
+    }
+
     /** The export's texture, but only for mesh data that actually carries UVs. */
     private Texture textureFor(VatMeshData meshData) {
         return exportTexture != null && meshData.hasUvs() ? exportTexture : null;
@@ -231,7 +308,7 @@ public final class MeshClipLoader {
                     VatVertexOffsetBaker.DEFAULT_EPSILON);
                 sharedSkin = patched.get(0).skin();
                 sharedMeshData = VatSkinBaker.meshData(e.meshes.get(0), sharedSkin, e.palette,
-                    e.stepVertices, e.uvs);
+                    e.stepVertices, e.uvs, e.patternUvs, e.patternLocalUvs);
             } catch (IllegalArgumentException ex) {
                 Gdx.app.log("MeshClipLoader", "WARNING: cannot bake one shared skin ("
                     + ex.getMessage() + ") - baking those clips through the pose fallback; "
@@ -267,7 +344,7 @@ public final class MeshClipLoader {
                     MeshSkin restSkin = sharedSkin != null ? sharedSkin : e.skin;
                     VatMeshData restMesh = sharedMeshData != null ? sharedMeshData
                         : VatSkinBaker.meshData(e.meshes.get(0), restSkin, e.palette,
-                            e.stepVertices, e.uvs);
+                            e.stepVertices, e.uvs, e.patternUvs, e.patternLocalUvs);
                     VatAnimationData animation =
                         VatSkinBaker.restAnimation(restSkin, frameRate(1));
                     group = new VatInstancedMesh(restMesh, animation, copies,
@@ -374,7 +451,8 @@ public final class MeshClipLoader {
             + limits.maxTextureSize() + ")");
         VatPoseBaker.Result baked = VatPoseBaker.bake(
             e.name + "_" + name, frames, e.palette, frameRate(frames.size()), looping,
-            frameTimes, e.stepVertices, attachmentSteps, e.uvs, limits);
+            frameTimes, e.stepVertices, attachmentSteps, e.uvs, e.patternUvs,
+            e.patternLocalUvs, limits);
         VatInstancedMesh group = new VatInstancedMesh(baked.mesh(), baked.animation(), copies,
             textureFor(baked.mesh()));
         Gdx.app.log("MeshClipLoader", "  -> VAT pose group '" + name + "' created ("

@@ -42,6 +42,9 @@ import java.util.regex.Pattern;
  *       colour strip ({@code u_frameColors}, see {@link VatFrameColorTexture}) — this is the GPU
  *       equivalent of the CPU blend renderer's colour blending. Without a strip the static
  *       {@code a_color} attribute is used, exactly as before.</li>
+ *   <li>Forwards the optional version-12 {@code a_patternUv} and the <b>flat</b> 32-bit
+ *       {@code a_instancePatternMask} to the fragment stage. The layer loop then samples the
+ *       mask array, flow map and palette-index atlas; see {@link VatPatternAssets}.</li>
  * </ol>
  *
  * <p>The z coordinate is <b>not</b> skinned: the mesheditor uses it purely for draw-order
@@ -91,8 +94,18 @@ public final class VatShaders {
     public static final String ATTR_WEIGHTS        = "a_weights";
     /** Per-vertex model texture coordinate (only present when the mesh has UVs). */
     public static final String ATTR_TEXCOORD       = "a_texcoord0";
-    /** Per-vertex pattern coverage (only present when the mesh paints a pattern). */
-    public static final String ATTR_PATTERN        = "a_pattern";
+    /** Per-vertex version-12 pattern UV (only present when the mesh has a pattern). */
+    public static final String ATTR_PATTERN_UV = "a_patternUv";
+    /**
+     * Optional per-vertex island-local planar UV. Present only when the export carries the
+     * additive planar channel; planar layers use it so their lattice phase does not depend on
+     * where the object's island was packed.
+     */
+    public static final String ATTR_PATTERN_LOCAL_UV = "a_patternLocalUv";
+    /** Per-instance 32-bit layer mask; bit {@code n} enables the layer with that stable bit. */
+    public static final String ATTR_INSTANCE_PATTERN_MASK = "a_instancePatternMask";
+    /** Per-instance palette row (float attribute, divisor 1; 0 = default palette). */
+    public static final String ATTR_INSTANCE_PALETTE_ROW = "a_instancePaletteRow";
     public static final String ATTR_INSTANCE_POS   = "a_instancePos";
     public static final String ATTR_INSTANCE_FRAME = "a_instanceFrame";
     public static final String ATTR_INSTANCE_ROT   = "a_instanceRot";
@@ -126,22 +139,49 @@ public final class VatShaders {
     /** {@code 1.0} when {@link #UNIFORM_TEXTURE} holds the mesh's model texture. */
     public static final String UNIFORM_HAS_TEXTURE = "u_hasTexture";
 
-    // ---- optional surface pattern (see VatMeshData#patternWeights) ----------------------
+    // ---- version-12 surface patterns (see PatternSetInfo / VatPatternAssets) -------------
 
-    /** Sampler of the optional <b>tiled pattern texture</b> (texture unit 5). */
-    public static final String UNIFORM_PATTERN_TEXTURE = "u_patternTexture";
-    /** {@code 1.0} when {@link #UNIFORM_PATTERN_TEXTURE} holds a tile and the pattern is on. */
-    public static final String UNIFORM_HAS_PATTERN_TEXTURE = "u_hasPatternTexture";
-    /** Origin of the pattern projection, in rest-pose (mesh) units — the pattern bone centre. */
-    public static final String UNIFORM_PATTERN_ORIGIN = "u_patternOrigin";
-    /** Unit direction of the tile grid's first axis, in rest-pose space — the pattern bone. */
-    public static final String UNIFORM_PATTERN_DIR = "u_patternDir";
-    /** Tile size in mesh units: one texture repeat per {@code u_patternSpacing} units. */
-    public static final String UNIFORM_PATTERN_SPACING = "u_patternSpacing";
-    /** Colour a painted marking is pulled towards — the team colour (RGB {@code 0..1}). */
-    public static final String UNIFORM_PATTERN_COLOR = "u_patternColor";
-    /** Global strength of the pattern ({@code 0} = invisible, {@code 1} = full paint). */
-    public static final String UNIFORM_PATTERN_STRENGTH = "u_patternStrength";
+    /** {@code 1.0} when the batch has pattern assets and the layer loop may run. */
+    public static final String UNIFORM_HAS_PATTERN_DATA = "u_hasPatternData";
+    /** Number of active layers in the uniform arrays ({@code 0..16}). */
+    public static final String UNIFORM_PATTERN_LAYER_COUNT = "u_patternLayerCount";
+    /** Mesh units covered by the packed UV square (planar layers). */
+    public static final String UNIFORM_PATTERN_WORLD_SPAN = "u_patternWorldSpan";
+    /** Palette-index atlas edge in texels, used for the screen-space LOD fade. */
+    public static final String UNIFORM_PATTERN_ATLAS_SIZE = "u_patternAtlasSize";
+    /** Number of 256-wide palette rows in {@link #UNIFORM_PATTERN_PALETTE}. */
+    public static final String UNIFORM_PATTERN_PALETTE_ROWS = "u_patternPaletteRows";
+    /** {@code 1.0} when {@link #UNIFORM_PATTERN_LOCAL_UV} carries island-local planar UVs. */
+    public static final String UNIFORM_HAS_PATTERN_LOCAL_UV = "u_hasPatternLocalUv";
+    /** Palette-index atlas (R/G indices, B blend, A coverage), texture unit 5. */
+    public static final String UNIFORM_PATTERN_ATLAS = "u_patternAtlas";
+    /** Coverage masks, one array slice per layer, texture unit 6. */
+    public static final String UNIFORM_PATTERN_MASKS = "u_patternMasks";
+    /** Flow-coordinate map 0, texture unit 7. */
+    public static final String UNIFORM_PATTERN_FLOW_0 = "u_patternFlow0";
+    /** Flow-coordinate map 1, texture unit 8. */
+    public static final String UNIFORM_PATTERN_FLOW_1 = "u_patternFlow1";
+    /** Flow-coordinate map 2, texture unit 9. */
+    public static final String UNIFORM_PATTERN_FLOW_2 = "u_patternFlow2";
+    /** Flow-coordinate map 3, texture unit 10. */
+    public static final String UNIFORM_PATTERN_FLOW_3 = "u_patternFlow3";
+    /** 256-wide palette texture with one row per palette variant, texture unit 11. */
+    public static final String UNIFORM_PATTERN_PALETTE = "u_patternPalette";
+    /** Maximum layers the fragment shader can draw (the instance mask still has 32 bits). */
+    public static final int MAX_PATTERN_LAYERS = 16;
+
+    /** Per-layer atlas rectangle: {@code (u0, v0, u1, v1)}. */
+    public static final String UNIFORM_PATTERN_RECT = "u_patternRect";
+    /** Per-layer flow coordinate range: {@code (minU, maxU, minV, maxV)}. */
+    public static final String UNIFORM_PATTERN_RANGE = "u_patternRange";
+    /** Per-layer lattice: {@code (step, stagger, baseAngle, fanAngle)}. */
+    public static final String UNIFORM_PATTERN_LATTICE = "u_patternLattice";
+    /** Per-layer phase offsets: {@code (offsetU, offsetV, 0, 0)}, mesh units. */
+    public static final String UNIFORM_PATTERN_OFFSET = "u_patternOffset";
+    /** Per-layer detail: {@code (jitterAngle, opacity, planar, flowIndex)}. */
+    public static final String UNIFORM_PATTERN_DETAIL = "u_patternDetail";
+    /** Per-layer flags: {@code (bit, blendCode, 0, 0)}. */
+    public static final String UNIFORM_PATTERN_BITS = "u_patternBits";
 
     // ---- diagnostic rest-pose body mask (see VatInstancedMesh#setDebugPattern) ----------
 
@@ -237,10 +277,11 @@ public final class VatShaders {
      * The dialect header. {@code highp} is mandatory in the vertex stage (it fetches texels);
      * the fragment stage only mixes 8-bit colours, so it stays at {@code mediump} on ES.
      */
-    private static String header(boolean esProfile, boolean vertexStage) {
+    private static String header(boolean esProfile) {
         if (!esProfile) return "#version 150\n";
-        return "#version 300 es\n#ifdef GL_ES\nprecision "
-            + (vertexStage ? "highp" : "mediump") + " float;\n#endif\n";
+        // `highp int` is mandatory for the 32-bit instance mask: ES defaults ints to mediump.
+        // Fragment floats stay highp too because atlas/UV maths and 16-bit decoding need it.
+        return "#version 300 es\n#ifdef GL_ES\nprecision highp float;\nprecision highp int;\n#endif\n";
     }
 
     /**
@@ -251,6 +292,11 @@ public final class VatShaders {
     private static String sampler(boolean esProfile, String name, String comment) {
         return "uniform " + (esProfile ? "highp " : "") + "sampler2D " + name + ";  // " + comment
             + "\n";
+    }
+
+    private static String samplerArray(boolean esProfile, String name, String comment) {
+        return "uniform " + (esProfile ? "highp " : "") + "sampler2DArray " + name + ";  // "
+            + comment + "\n";
     }
 
     // -----------------------------------------------------------------------
@@ -271,7 +317,7 @@ public final class VatShaders {
      * {@link #VERTEX_RESOURCE}, and the four sampler declarations that body reserves as tokens.
      */
     public static String vertexShaderSource(boolean esProfile) {
-        return resolved(header(esProfile, true) + Source.VERTEX
+        return resolved(header(esProfile) + Source.VERTEX
             .replace("__BONES_UNIFORM__",
                 sampler(esProfile, UNIFORM_BONES, "baked bone matrices (RGBA32F)"))
             .replace("__FRAME_COLORS_UNIFORM__",
@@ -284,14 +330,28 @@ public final class VatShaders {
 
     /**
      * Complete fragment shader source for the given dialect: the dialect header, the shared body
-     * from {@link #FRAGMENT_RESOURCE} and its model texture sampler declaration.
+     * from {@link #FRAGMENT_RESOURCE} and its model-texture + version-12 pattern sampler
+     * declarations.
      */
     public static String fragmentShaderSource(boolean esProfile) {
-        return resolved(header(esProfile, false) + Source.FRAGMENT
+        return resolved(header(esProfile) + Source.FRAGMENT
             .replace("__TEXTURE_UNIFORM__",
                 sampler(esProfile, UNIFORM_TEXTURE, "model texture (RGBA8)"))
-            .replace("__PATTERN_UNIFORM__",
-                sampler(esProfile, UNIFORM_PATTERN_TEXTURE, "tiled surface pattern (RGBA8)")));
+            .replace("__PATTERN_ATLAS_UNIFORM__",
+                sampler(esProfile, UNIFORM_PATTERN_ATLAS, "palette-index pattern atlas (RGBA8)"))
+            .replace("__PATTERN_MASKS_UNIFORM__",
+                samplerArray(esProfile, UNIFORM_PATTERN_MASKS,
+                    "coverage masks, one array slice per layer"))
+            .replace("__PATTERN_FLOW0_UNIFORM__",
+                sampler(esProfile, UNIFORM_PATTERN_FLOW_0, "baked flow coordinates 0"))
+            .replace("__PATTERN_FLOW1_UNIFORM__",
+                sampler(esProfile, UNIFORM_PATTERN_FLOW_1, "baked flow coordinates 1"))
+            .replace("__PATTERN_FLOW2_UNIFORM__",
+                sampler(esProfile, UNIFORM_PATTERN_FLOW_2, "baked flow coordinates 2"))
+            .replace("__PATTERN_FLOW3_UNIFORM__",
+                sampler(esProfile, UNIFORM_PATTERN_FLOW_3, "baked flow coordinates 3"))
+            .replace("__PATTERN_PALETTE_UNIFORM__",
+                sampler(esProfile, UNIFORM_PATTERN_PALETTE, "256-wide pattern palette")));
     }
 
     /**

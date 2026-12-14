@@ -10,22 +10,40 @@ in vec4 v_color;
 in vec2 v_uv;
 /** Rest-pose position from the vertex shader (before skinning). */
 in vec2 v_localPos;
-/** Pattern coverage of this fragment (0 = not painted, 1 = fully painted). */
-in float v_pattern;
+/** Version-12 packed per-object pattern UV. */
+in vec2 v_patternUv;
+/** Optional island-local planar UV (only when the mesh carries the planar channel). */
+in vec2 v_patternLocalUv;
+/** Per-instance layer mask; bit n enables the layer with stable bit n. */
+flat in uint v_instancePatternMask;
+/** Per-instance palette row (0 = default). */
+flat in int v_instancePaletteRow;
 
 __TEXTURE_UNIFORM__
 uniform float u_hasTexture;  // 1.0 = sample u_texture instead of v_color
 
-// ---- optional surface pattern (see VatMeshData#patternWeights) ----------------
-// The tile is projected from the REST pose, so a marking is glued to the skin and bends
-// with the limbs instead of sliding over the screen.
-__PATTERN_UNIFORM__
-uniform float u_hasPatternTexture; // 1.0 = project u_patternTexture onto the rest pose
-uniform vec2  u_patternOrigin;     // projection origin (rest-pose units: the pattern bone)
-uniform vec2  u_patternDir;        // unit direction of the tile grid's first axis
-uniform float u_patternSpacing;    // mesh units per texture repeat (the spacing slider)
-uniform vec3  u_patternColor;      // team colour a marking is pulled towards
-uniform float u_patternStrength;   // 0 = off, 1 = full paint
+// ---- version-12 surface pattern: layers x (mask, flow, index atlas) ----------
+// The UV is baked per object in the editor; layer selection is the per-instance 32-bit mask.
+// Coverage/masks/flow/atlas are sampled with nearest filtering (indices must not be averaged).
+__PATTERN_ATLAS_UNIFORM__
+__PATTERN_MASKS_UNIFORM__
+__PATTERN_FLOW0_UNIFORM__
+__PATTERN_FLOW1_UNIFORM__
+__PATTERN_FLOW2_UNIFORM__
+__PATTERN_FLOW3_UNIFORM__
+__PATTERN_PALETTE_UNIFORM__
+uniform float u_hasPatternData;   // 1.0 = the batch has pattern assets
+uniform int   u_patternLayerCount;
+uniform float u_patternWorldSpan; // mesh units covered by the packed UV square
+uniform float u_patternAtlasSize; // palette-index atlas edge in texels
+uniform int   u_patternPaletteRows; // number of 256-wide palette rows
+uniform float u_hasPatternLocalUv; // 1.0 = a_patternLocalUv is present
+uniform vec4  u_patternRect[16];  // atlas rect (u0, v0, u1, v1)
+uniform vec4  u_patternRange[16]; // flow range (minU, maxU, minV, maxV)
+uniform vec4  u_patternLattice[16]; // (step, stagger, baseAngle, fanAngle)
+uniform vec4  u_patternOffset[16];  // (offsetU, offsetV, 0, 0), mesh units
+uniform vec4  u_patternDetail[16];  // (jitterAngle, opacity, planar, flowIndex)
+uniform vec4  u_patternBits[16];    // (bit, blendCode, dominantIndex, averageCoverage)
 
 uniform vec4  u_overrideColor;
 uniform float u_useOverride;
@@ -64,30 +82,95 @@ float restPoseMask(vec2 local) {
     return veins * bodyZone;
 }
 
+/** Decodes the 16-bit-per-axis flow coordinate stored in R:G (u) and B:A (v). */
+float decode16(vec2 rg) {
+    return (rg.r * 255.0 * 256.0 + rg.g * 255.0) / 65535.0;
+}
+
+/** Flow coordinate map selected by the layer's flow index. */
+vec4 sampleFlow(int index, vec2 uv) {
+    if (index == 1) return texture(u_patternFlow1, uv);
+    if (index == 2) return texture(u_patternFlow2, uv);
+    if (index == 3) return texture(u_patternFlow3, uv);
+    return texture(u_patternFlow0, uv);
+}
+
 /**
- * Tiled surface pattern sampled from the rest pose.
+ * Resolves one layer for one fragment. Returns {@code rgb = motif colour}, {@code a = coverage};
+ * an empty result means "nothing to draw". The 32-bit instance mask is tested before any
+ * texture fetch, so disabled layers cost one bit test.
  *
- * <p>{@code local} is the bind-pose position in mesh units, so the tile grid follows the skin
- * (a rotating arm carries its marking) and the same spacing fits a mesh authored in metres and
- * one authored in millimetres — the depth the camera uses never enters the maths.</p>
- *
- * <p>The tile is sampled with {@code GL_REPEAT}, which is what makes the projection seamless.
- * Far away (the zoomed-out RTS camera) a whole tile shrinks below a pixel; sampling it then
- * aliases into shimmer, so the marking fades to the tile's average value instead. That single
- * {@code smoothstep} is the anti-aliasing of the feature — no mip chain required.</p>
- *
- * @return {@code 0..1} tile intensity, already detail-reduced for the current pixel footprint
+ * <p>At distance the palette-index atlas is minified below one texel per pixel. Averaging
+ * palette indices is meaningless, so the layer fades to its dominant palette colour and average
+ * coverage instead of aliasing.</p>
  */
-float patternTile(vec2 local) {
-    vec2 dir = normalize(u_patternDir + vec2(1e-6, 0.0));
-    vec2 perp = vec2(-dir.y, dir.x);
-    vec2 d = local - u_patternOrigin;
-    vec2 uv = vec2(dot(d, dir), dot(d, perp)) / max(u_patternSpacing, 1e-4);
-    // Tiles per pixel: the inverse screen-space derivative of the tile coordinate.
-    float tilePixels = 1.0 / max(fwidth(uv.x) + fwidth(uv.y), 1e-6);
-    float detail = smoothstep(1.5, 4.0, tilePixels);
-    float texel = texture(u_patternTexture, uv).r;
-    return mix(0.5, texel, detail);
+vec3 paletteColor(float index255) {
+    int rows = max(u_patternPaletteRows, 1);
+    int row = clamp(v_instancePaletteRow, 0, rows - 1);
+    return texture(u_patternPalette,
+        vec2((index255 + 0.5) / 256.0, (float(row) + 0.5) / float(rows))).rgb;
+}
+
+vec4 patternLayer(int layer) {
+    vec4 flags = u_patternBits[layer];
+    uint bit = uint(flags.x + 0.5);
+    if ((v_instancePatternMask & (1u << bit)) == 0u) return vec4(0.0);
+
+    float coverage = texture(u_patternMasks, vec3(v_patternUv, float(layer))).r;
+    if (coverage <= 0.003) return vec4(0.0);
+
+    vec4 lattice = u_patternLattice[layer];
+    vec4 detail = u_patternDetail[layer];
+    vec2 offset = u_patternOffset[layer].xy;
+    float stepV = max(lattice.x, 1e-4);
+    float planar = detail.z;
+    vec4 range = u_patternRange[layer];
+
+    float fu;
+    float fv;
+    if (planar > 0.5) {
+        // Rigid badge: use the island-local UV when the export carries it. The fallback keeps
+        // old v12 exports readable, although their lattice phase includes the island packing.
+        vec2 planarUv = u_hasPatternLocalUv > 0.5 ? v_patternLocalUv : v_patternUv;
+        fu = planarUv.x * u_patternWorldSpan + offset.x;
+        fv = planarUv.y * u_patternWorldSpan + offset.y;
+    } else {
+        vec4 raw = sampleFlow(int(detail.w + 0.5), v_patternUv);
+        fu = mix(range.x, range.y, decode16(raw.rg)) + offset.x;
+        fv = mix(range.z, range.w, decode16(raw.ba)) + offset.y;
+    }
+
+    float column = floor(fu / stepV);
+    float localU = fu / stepV - column;
+    float phase = mod(column, 2.0) * lattice.y;
+    float row = floor(fv / stepV - phase);
+    float localV = fv / stepV - phase - row;
+    float angle = radians(planar > 0.5
+            ? lattice.z
+            : lattice.z + column * lattice.w
+                    + (fract(sin(dot(vec2(column, row), vec2(127.1, 311.7))) * 43758.5453)
+                            - 0.5) * detail.x);
+    vec2 local = vec2(localU, localV) - 0.5;
+    vec2 uv = vec2(local.x * cos(angle) - local.y * sin(angle),
+                   local.x * sin(angle) + local.y * cos(angle)) + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) {
+        return vec4(0.0);
+    }
+
+    // Screen-space footprint in atlas texels. The atlas is 2048² and the motif is sampled with
+    // nearest filtering, so once one pixel covers more than a texel the motif has to fade.
+    float footprint = max(fwidth(v_patternUv.x), fwidth(v_patternUv.y)) * u_patternAtlasSize;
+    float fade = smoothstep(1.0, 3.0, footprint);
+
+    vec4 rect = u_patternRect[layer];
+    vec4 idx = textureLod(u_patternAtlas, mix(rect.xy, rect.zw, uv), 0.0);
+    if (idx.a <= 0.0) return vec4(0.0);
+    vec3 a = paletteColor(idx.r * 255.0);
+    vec3 b = paletteColor(idx.g * 255.0);
+    vec3 motif = mix(a, b, idx.b);
+    vec3 rgb = mix(motif, paletteColor(flags.z), fade);
+    float alpha = mix(idx.a * coverage, flags.w, fade) * detail.y;
+    return vec4(rgb, alpha);
 }
 
 void main() {
@@ -101,14 +184,23 @@ void main() {
         base = vec4(texel.rgb, texel.a) * v_color;
     }
     vec3 rgb = base.rgb;
-    // Painted marking: coverage from the static vertex buffer, tile projected from the rest
-    // pose. Uniform-driven, so an unpainted mesh pays one comparison per fragment.
-    if (u_hasPatternTexture > 0.5 && u_patternStrength > 0.001) {
-        float mask = clamp(v_pattern * patternTile(v_localPos), 0.0, 1.0) * u_patternStrength;
-        if (mask > 0.001) {
-            // Read as paint: darken what is underneath, then pull towards the team colour.
-            vec3 painted = mix(base.rgb * 0.45, u_patternColor, 0.6);
-            rgb = mix(rgb, painted, mask);
+    // Version-12 layers, bottom to top. The instance mask skips disabled layers before any
+    // texture fetch; an unpainted mesh pays one uniform comparison per fragment.
+    if (u_hasPatternData > 0.5) {
+        for (int i = 0; i < u_patternLayerCount; i++) {
+            vec4 paint = patternLayer(i);
+            if (paint.a <= 0.0) continue;
+            int blend = int(u_patternBits[i].y + 0.5);
+            if (blend == 1) {
+                // MULTIPLY: mix(surface, surface * motif, coverage)
+                rgb = mix(rgb, rgb * paint.rgb, paint.a);
+            } else if (blend == 2) {
+                // ADD: surface + motif * coverage
+                rgb += paint.rgb * paint.a;
+            } else {
+                // NORMAL: paint over the surface
+                rgb = mix(rgb, paint.rgb, paint.a);
+            }
         }
     }
     // mix() with a 0 factor is the exact base colour, so PATTERN_OFF is a no-op and

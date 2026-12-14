@@ -1,5 +1,7 @@
 package com.jb.rts.mesh.blend;
 
+import com.jb.rts.mesh.pattern.PatternSetInfo;
+
 import java.util.Collections;
 import java.util.List;
 
@@ -160,6 +162,45 @@ public final class MeshExport {
      */
     public final float[] uvs;
 
+    /**
+     * Per <b>expanded</b> vertex version-12 pattern UV ({@value #PATTERN_UV_FLOATS} floats,
+     * {@code u, v}), or an empty array when the export has no pattern. The dedicated
+     * {@code a_patternUv} stream is expanded through the same corner mapping as {@link #uvs}; it
+     * is independent of the model texture.
+     */
+    public final float[] patternUvs;
+
+    /**
+     * Per <b>expanded</b> vertex island-local planar UV ({@value #PATTERN_LOCAL_UV_FLOATS}
+     * floats, {@code u, v}), or an empty array for legacy v12 exports. Planar layers use this
+     * stream so their lattice phase does not include the packed island origin.
+     */
+    public final float[] patternLocalUvs;
+
+    /**
+     * Version-12 pattern metadata (layers, flow fields, atlas/mask names), or {@code null}. The
+     * runtime turns it into {@code VatPatternAssets}; this class intentionally carries no GL
+     * objects.
+     */
+    public final PatternSetInfo pattern;
+
+    /** Floats per expanded vertex in {@link #patternUvs}. */
+    public static final int PATTERN_UV_FLOATS = 2;
+
+    /** Floats per expanded vertex in {@link #patternLocalUvs}. */
+    public static final int PATTERN_LOCAL_UV_FLOATS = 2;
+
+    /** True when the export carries version-12 pattern metadata and per-vertex pattern UVs. */
+    public boolean hasPatterns() {
+        return pattern != null && pattern.hasLayers()
+            && patternUvs != null && patternUvs.length >= PATTERN_UV_FLOATS;
+    }
+
+    /** True when the additive island-local planar UV channel is present. */
+    public boolean hasPatternLocalUvs() {
+        return patternLocalUvs != null && patternLocalUvs.length >= PATTERN_LOCAL_UV_FLOATS;
+    }
+
     /** True when the export names a model texture. */
     public boolean hasTexture() {
         return textureFile != null && !textureFile.isEmpty();
@@ -189,7 +230,8 @@ public final class MeshExport {
                java.util.Map<String, float[]> animationFrameTimes,
                java.util.Map<String, Float> animationFps,
                java.util.Map<String, Boolean> animationLooping,
-               String textureFile, float[] uvs) {
+               String textureFile, float[] uvs,
+               PatternSetInfo pattern, float[] patternUvs, float[] patternLocalUvs) {
         this.name = name;
         this.measurement = measurement;
         this.yUp = yUp;
@@ -211,5 +253,8 @@ public final class MeshExport {
             ? Collections.unmodifiableMap(animationLooping) : Collections.emptyMap();
         this.textureFile = textureFile;
         this.uvs = uvs != null ? uvs : new float[0];
+        this.pattern = pattern;
+        this.patternUvs = patternUvs != null ? patternUvs : new float[0];
+        this.patternLocalUvs = patternLocalUvs != null ? patternLocalUvs : new float[0];
     }
 }
