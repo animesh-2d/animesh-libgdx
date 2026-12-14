@@ -335,10 +335,17 @@ batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
   than silently dropping markings.
 - `updatePalette(ColorPalette)` rebuilds palette row 0; `updatePalette(row, palette)` rebuilds one
   variant row. The atlas never has to be re-baked for a faction colour change.
+- **Motif objects are not geometry.** An object the export marks as a motif (`"motif": true`, or an
+  `id` a layer names in `motif.objectId`) is baked into `patterns_atlas.png`; `MeshExportLoader`
+  drops its triangles from the loaded topology (and compacts the per-corner skin/colour tables), so
+  the shader paints the motif **once** and the mesh bounds/hitboxes stay the pattern-free
+  silhouette. `MeshExport.excludedMotifTriangles` reports the count; the player logs it.
 - Authoring, JSON field names (version 12) and the sidecar PNG contract: the editor repository's
   `export/README.md` and `PatternSurfaceLayout`.
 
-Guarded by `PatternSetInfoTest`, `MeshExportPatternTest`, `VatMeshDataPatternTest` (defensive copy,
+Guarded by `PatternSetInfoTest`, `MeshExportPatternTest`, `MeshExportMotifTest` (motif objects are
+neither drawn nor included in the bounds; skin/colour tables compacted), `MeshExportMotifTest`'s VAT
+counterpart `VatMotifExclusionTest` (pose and skin bakes), `VatMeshDataPatternTest` (defensive copy,
 length/NaN handling, local planar channel), `VatFilePatternTest` (PAT2/PAT3 round trip + legacy PAT1
 skip), `VatShadersTest` and the GL test `VatPatternGlTest` (real shader, mask bit, palette row,
 atlas paint).

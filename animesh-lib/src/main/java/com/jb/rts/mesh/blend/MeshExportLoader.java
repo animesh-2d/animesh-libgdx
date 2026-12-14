@@ -1,12 +1,15 @@
 package com.jb.rts.mesh.blend;
 
 import com.badlogic.gdx.files.FileHandle;
+import com.badlogic.gdx.utils.IntArray;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.jb.rts.mesh.pattern.PatternSetInfo;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Loads the 2D mesheditor <em>export</em> JSON format into the blend package's model.
@@ -108,6 +111,18 @@ import java.util.List;
  * mesheditor's own renderer ignores them as well. The count is exposed as
  * {@link MeshExport#skippedTriangles}.
  *
+ * <p><b>Pattern motifs are not geometry.</b> An export may mark whole objects as <em>motifs</em>
+ * — the artwork an authored surface pattern paints (a feather, a badge, fur tufts). Such an
+ * object declares {@code "motif": true}, or its {@code "id"} is named by a version-12
+ * {@code pattern.layers[*].motif.objectId}. That artwork is already baked into
+ * {@code patterns_atlas.png} and is painted by the pattern shaders, so the loader leaves its
+ * triangles out of the expanded topology: drawing them as well would show the motif twice (as
+ * flat, untextured geometry) and would stretch the bounds/hitboxes a game derives from
+ * {@link MeshExport#meshes}. The per-corner tables the export writes over <b>every</b> triangle
+ * (skin influences, per-frame colour overrides) are compacted through the same mapping, so the
+ * remaining vertices stay aligned; {@link MeshExport#excludedMotifTriangles} reports how many
+ * triangles were left out.
+ *
  * <p><b>Bones are not ignored.</b> A version&nbsp;4 {@code "skin"} block (or the legacy
  * version&nbsp;2/3 top-level {@code "bones"} weights plus per-frame centre/direction keyframes) is
  * parsed by {@link SkinExportParser} into a {@link MeshSkin} and one {@link MeshSkinClip} per
@@ -162,15 +177,18 @@ public final class MeshExportLoader {
         float[] defaultPos = vertArray != null ? parsePositions(vertArray) : new float[0];
 
         // ---- expanded topology (per triangle-corner: shared vertex ref + colour index) ----
+        // Objects the export baked into the pattern atlas are skipped here (see the class
+        // documentation): their artwork is painted by the pattern shaders, not drawn as geometry.
+        Set<String> motifObjectIds = readMotifObjectIds(root.get("pattern"));
         List<Short> sharedRefs = new ArrayList<>();
-        Topology    topology  = buildExpandedTopology(root, palette, sharedRefs, sharedCount);
-        int         e         = topology.expandedVertices();
+        Topology topology = buildTopology(root, palette, sharedRefs, sharedCount, motifObjectIds);
+        int      e        = topology.expandedVertices();
 
         // Files without a top-level "vertices" list (e.g. the exporter's
-        // include-vertices = off option) fall back to the topology's vertex count.
+        // include-vertices = off option) fall back to the highest referenced shared vertex —
+        // motif objects included, so their shared vertices stay addressable by the frame tables.
         if (sharedCount < 0) {
-            sharedCount = 0;
-            for (short r : sharedRefs) sharedCount = Math.max(sharedCount, r + 1);
+            sharedCount = topology.sourceVertexSpan();
         }
         if (defaultPos.length != sharedCount * BlendableMesh.POSITION_FLOATS) {
             defaultPos = zeroPositions(sharedCount);
@@ -179,7 +197,7 @@ public final class MeshExportLoader {
         short[] indices      = new short[e];
         for (int i = 0; i < e; i++) indices[i] = (short) i;
 
-        int[] colorIndices = collectColorIndices(root, palette, e, sharedCount);
+        int[] colorIndices = topology.colorIndices();
 
         // ---- expanded default positions (base/rest pose, shared by every frame) ----
         float[] expandedDefaultPos = expandPositions(defaultPos, sharedRefs);
@@ -243,7 +261,8 @@ public final class MeshExportLoader {
                     float[] expandedOffs = expandPositions(sharedOffs, sharedRefs);
                     // Per-frame colour-index overrides (version 3+). When absent,
                     // the frame uses the mesh default colours (shared across all poses).
-                    int[] frameColors = collectFrameColors(frame, colorIndices, e);
+                    int[] frameColors = collectFrameColors(frame, colorIndices, e,
+                        topology.sourceExpandedVertices(), topology.keptSourceIndex());
                     // Explicit pose fields (see the rest pose above): the animation name may
                     // contain '_' and must survive as a whole, otherwise the poses of two
                     // animations would end up in one group.
@@ -271,12 +290,15 @@ public final class MeshExportLoader {
         }
 
         // ---- skin (bones + weights + baked matrices), null for bone-less exports ----
-        SkinExportParser.Parsed skin = SkinExportParser.parse(root, sharedRefs, sharedCount, e);
+        // The skin tables are written over every expanded corner of the file, motif objects
+        // included, so they are compacted through the topology's kept-index map here.
+        SkinExportParser.Parsed skin = SkinExportParser.parse(root, sharedRefs, sharedCount, e,
+            topology.sourceExpandedVertices(), topology.keptSourceIndex());
 
         return new MeshExport(name, measurement, yUp, palette, meshes,
             skin != null ? skin.skin() : null,
             skin != null ? skin.clips() : List.of(),
-            sharedCount, topology.skippedTriangles(),
+            sharedCount, topology.skippedTriangles(), topology.excludedMotifTriangles(),
             readStepVertices(root, sharedRefs, sharedCount, e),
             animationStepFrames,
             animationFrameTimes,
@@ -405,30 +427,83 @@ public final class MeshExportLoader {
         return expanded;
     }
 
-
+    /**
+     * Reads the object ids that version-12 {@code pattern.layers[*].motif.objectId} fields point
+     * at. Such an object is the drawing a layer paints, already baked into
+     * {@code patterns_atlas.png}; see the class documentation. Missing/blank ids are ignored, and
+     * a document without a {@code pattern} block returns an empty set (ordinary meshes pay
+     * nothing).
+     */
+    private static Set<String> readMotifObjectIds(JsonValue pattern) {
+        if (pattern == null) return Set.of();
+        JsonValue layers = pattern.get("layers");
+        if (layers == null) return Set.of();
+        Set<String> ids = null;
+        for (JsonValue layer = layers.child; layer != null; layer = layer.next) {
+            JsonValue motif = layer.get("motif");
+            if (motif == null || !motif.isObject()) continue;
+            JsonValue objectId = motif.get("objectId");
+            if (objectId == null || !(objectId.isString() || objectId.isNumber())) continue;
+            String id = objectId.asString();
+            if (id.isEmpty()) continue;
+            if (ids == null) ids = new LinkedHashSet<>();
+            ids.add(id);
+        }
+        return ids != null ? ids : Set.of();
+    }
 
     /**
-     * First pass: appends one {@code sharedVertexIndex} per triangle-corner into {@code refs}.
-     * Triangles that reference a vertex outside the export's {@code vertices} array are
-     * <b>skipped</b> (they cannot contribute geometry); the mesheditor's renderer ignores such
-     * leftovers too (see its {@code PresentationBuilder}). The number of skipped triangles is
-     * reported through {@link MeshExport#skippedTriangles} so callers can surface the damage.
+     * True when {@code obj} is a pattern <b>motif</b>: either the object declares
+     * {@code "motif": true}, or its {@code "id"} is referenced by a layer's
+     * {@code motif.objectId}. Such an object is painted by the pattern shaders from the baked
+     * atlas, so its triangles must not become render geometry (see the class documentation).
+     */
+    private static boolean isMotifObject(JsonValue obj, Set<String> motifObjectIds) {
+        JsonValue motif = obj.get("motif");
+        // Guard the type: "motif" is an object on some exports (the layer side uses it as one).
+        if (motif != null && motif.isBoolean() && motif.asBoolean()) return true;
+        if (motifObjectIds.isEmpty()) return false;
+        JsonValue id = obj.get("id");
+        return id != null && (id.isString() || id.isNumber())
+            && motifObjectIds.contains(id.asString());
+    }
+
+    /**
+     * Builds the expanded topology in one pass: appends one {@code sharedVertexIndex} per kept
+     * triangle-corner into {@code refs}, collects the matching colour indexes and records where
+     * every kept corner came from in the export's own (motif-included) corner order.
+     *
+     * <p>Triangles of a pattern <b>motif</b> object are <b>left out</b> — their artwork is baked
+     * into {@code patterns_atlas.png} (see the class documentation). Triangles that reference a
+     * vertex outside the export's {@code vertices} array are <b>skipped</b> (they cannot
+     * contribute geometry); the mesheditor's renderer ignores such leftovers too. Both counts are
+     * reported through the returned record.
      *
      * @param sharedCount number of entries in the export's {@code vertices} array, or a negative
      *                    value when the export has no vertex table (nothing to validate against)
-     * @return the expanded vertex count plus the number of skipped triangles
+     * @return the kept vertex/corner counts, the colour indexes in the same order, the corner map
+     *         and both skip counts
      */
-    private static Topology buildExpandedTopology(JsonValue root, ColorPalette palette,
-                                                  List<Short> refs, int sharedCount) {
+    private static Topology buildTopology(JsonValue root, ColorPalette palette, List<Short> refs,
+                                          int sharedCount, Set<String> motifObjectIds) {
         JsonValue objects = root.get("objects");
         if (objects == null) {
             throw new IllegalArgumentException("Export must contain an \"objects\" array.");
         }
-        int expanded = 0;
-        int skipped  = 0;
+        IntArray colors     = new IntArray();
+        IntArray keptSource = new IntArray();
+        // Corners of *every* object in document order, motif objects included. The export writes
+        // its per-corner tables (skin influences, per-frame colours) over exactly this sequence.
+        int sourceExpanded = 0;
+        // Highest shared vertex any triangle references, motif objects included — the fallback
+        // vertex count for exports whose top-level "vertices" array is missing.
+        int sourceVertexSpan = 0;
+        int motifTriangles = 0;
+        int skipped = 0;
         for (JsonValue obj = objects.child; obj != null; obj = obj.next) {
             JsonValue tris = obj.get("triangles");
             if (tris == null) continue;
+            boolean motif = isMotifObject(obj, motifObjectIds);
             for (JsonValue tri = tris.child; tri != null; tri = tri.next) {
                 JsonValue tverts = tri.get("vertices");
                 JsonValue tcols  = tri.get("colors");
@@ -446,20 +521,30 @@ public final class MeshExportLoader {
                 }
                 for (int c = 0; c < 3; c++) {
                     int sharedIdx = tverts.getInt(c);
-                    int colIdx    = tcols.getInt(c);
+                    sourceVertexSpan = Math.max(sourceVertexSpan, sharedIdx + 1);
+                    int colIdx = tcols.getInt(c);
                     validateColor(palette, colIdx);
+                    if (motif) continue;
                     refs.add((short) sharedIdx);
-                    expanded++;
+                    colors.add(colIdx);
+                    keptSource.add(sourceExpanded + c);
                 }
+                sourceExpanded += 3;
+                if (motif) motifTriangles++;
             }
         }
-        if (expanded == 0) {
+        if (refs.isEmpty()) {
+            if (motifTriangles > 0 && skipped == 0) {
+                throw new IllegalArgumentException("Export contains only pattern-motif triangles;"
+                    + " the visible mesh would be empty.");
+            }
             throw new IllegalArgumentException(skipped == 0
                 ? "Export contains no triangles."
                 : "Export contains no usable triangles (all " + skipped
                     + " reference non-existent vertices).");
         }
-        return new Topology(expanded, skipped);
+        return new Topology(refs.size(), sourceExpanded, sourceVertexSpan, colors.toArray(),
+            keptSource.toArray(), motifTriangles, skipped);
     }
 
     /**
@@ -479,61 +564,59 @@ public final class MeshExportLoader {
     }
 
     /**
-     * Second pass: produce the per-expanded-vertex colour indexes in the same order.
-     * Uses exactly the same triangle-validity test as
-     * {@link #buildExpandedTopology}, so both passes stay aligned.
+     * Result of {@link #buildTopology}.
+     *
+     * @param expandedVertices        kept triangle corners (the new, motif-free vertex count)
+     * @param sourceExpandedVertices  corners of <b>every</b> object, motif objects included — the
+     *                                layout the export's own per-corner tables use
+     * @param sourceVertexSpan        highest referenced shared vertex + 1 over every object
+     *                                (motifs included); the vertex-count fallback for exports
+     *                                without a top-level {@code vertices} array
+     * @param colorIndices            one colour index per kept corner
+     * @param keptSourceIndex         kept corner → source corner index (identity when the export
+     *                                has no motif objects)
+     * @param excludedMotifTriangles  triangles left out because they belong to a pattern motif
+     * @param skippedTriangles        triangles left out because they reference missing vertices
      */
-    private static int[] collectColorIndices(JsonValue root, ColorPalette palette, int expected,
-                                             int sharedCount) {
-        int[] colors = new int[expected];
-        int idx = 0;
-        JsonValue objects = root.get("objects");
-        for (JsonValue obj = objects.child; obj != null; obj = obj.next) {
-            JsonValue tris = obj.get("triangles");
-            if (tris == null) continue;
-            for (JsonValue tri = tris.child; tri != null; tri = tri.next) {
-                JsonValue tverts = tri.get("vertices");
-                if (tverts == null || !hasValidVertexIndices(tverts, sharedCount)) continue;
-                JsonValue tcols = tri.get("colors");
-                for (int c = 0; c < 3; c++) {
-                    colors[idx++] = tcols.getInt(c);
-                }
-            }
-        }
-        if (idx != expected) {
-            throw new IllegalStateException("Topology/colour pass mismatch: " + idx
-                + " colour entries for " + expected + " expanded vertices.");
-        }
-        return colors;
-    }
-
-    /** Result of {@link #buildExpandedTopology}: usable vertex count plus skipped triangles. */
-    private record Topology(int expandedVertices, int skippedTriangles) {}
+    private record Topology(int expandedVertices, int sourceExpandedVertices,
+                            int sourceVertexSpan, int[] colorIndices,
+                            int[] keptSourceIndex, int excludedMotifTriangles,
+                            int skippedTriangles) {}
 
     /**
      * Reads per-frame colour-index overrides from a frame JSON node.
      * When the frame has no {@code "colors"} array, returns the {@code defaultColors}
      * array unchanged (the frame uses the mesh-default topology colours).
      *
-     * @param frame         the animation frame JSON object
-     * @param defaultColors the mesh's default colour indices (fallback)
-     * @param expected      expected number of expanded vertices
+     * <p>The override table is written over <b>every</b> expanded corner of the export (motif
+     * objects included), so an array of {@code sourceExpected} entries is compacted through
+     * {@code keptSourceIndex} — otherwise every vertex after a dropped motif would take its
+     * neighbour's colour.
+     *
+     * @param frame           the animation frame JSON object
+     * @param defaultColors   the mesh's default colour indices (fallback)
+     * @param expected        number of kept expanded vertices
+     * @param sourceExpected  number of corners of every object, motif objects included
+     * @param keptSourceIndex kept corner → source corner index
      * @return either {@code defaultColors} or a newly allocated override array
      */
-    private static int[] collectFrameColors(JsonValue frame, int[] defaultColors, int expected) {
+    private static int[] collectFrameColors(JsonValue frame, int[] defaultColors, int expected,
+                                            int sourceExpected, int[] keptSourceIndex) {
         JsonValue frameCols = frame.get("colors");
         if (frameCols == null) {
             return defaultColors;
         }
-        if (frameCols.size != expected) {
+        int[] colors = new int[expected];
+        if (frameCols.size == expected) {
+            for (int i = 0; i < expected; i++) colors[i] = frameCols.getInt(i);
+            return colors;
+        }
+        if (frameCols.size != sourceExpected) {
             throw new IllegalArgumentException(
                 "Frame \"colors\" array size (" + frameCols.size
                 + ") must match expanded vertex count (" + expected + ").");
         }
-        int[] colors = new int[expected];
-        for (int i = 0; i < expected; i++) {
-            colors[i] = frameCols.getInt(i);
-        }
+        for (int i = 0; i < expected; i++) colors[i] = frameCols.getInt(keptSourceIndex[i]);
         return colors;
     }
 

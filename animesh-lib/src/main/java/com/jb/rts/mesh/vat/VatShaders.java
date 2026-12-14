@@ -151,7 +151,7 @@ public final class VatShaders {
     public static final String UNIFORM_PATTERN_ATLAS_SIZE = "u_patternAtlasSize";
     /** Number of 256-wide palette rows in {@link #UNIFORM_PATTERN_PALETTE}. */
     public static final String UNIFORM_PATTERN_PALETTE_ROWS = "u_patternPaletteRows";
-    /** {@code 1.0} when {@link #UNIFORM_PATTERN_LOCAL_UV} carries island-local planar UVs. */
+    /** {@code 1.0} when {@link #UNIFORM_HAS_PATTERN_LOCAL_UV} selects the island-local UVs. */
     public static final String UNIFORM_HAS_PATTERN_LOCAL_UV = "u_hasPatternLocalUv";
     /** Palette-index atlas (R/G indices, B blend, A coverage), texture unit 5. */
     public static final String UNIFORM_PATTERN_ATLAS = "u_patternAtlas";

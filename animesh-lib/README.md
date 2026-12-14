@@ -103,6 +103,12 @@ pattern.updatePalette(2, oilPalette);            // one 256-wide row
   colours. At distance the shader fades to `palette[dominantIndex] * averageCoverage`.
 * `setDebugPattern(...)` above is the independent **procedural** diagnostic; it is not the authored
   pattern path.
+* Objects the export marks as a pattern **motif** (`"motif": true`, or an `id` a layer names in
+  `pattern.layers[*].motif.objectId`) are already baked into `patterns_atlas.png`, so
+  `MeshExportLoader` leaves their triangles out of the geometry: the pattern paints once and the
+  mesh bounds/hitboxes keep the pattern-free silhouette
+  (`MeshExport.excludedMotifTriangles` reports the count; skin and colour tables are compacted to
+  match).
 * Authoring side and the exact JSON fields: the editor's `export/README.md` (JSON **version 12**:
   `"patternUv"`, optional `"patternLocalUv"`, `"pattern"` with `layers`/`flowFields`,
   `patterns_atlas.png`, mask and flow maps).

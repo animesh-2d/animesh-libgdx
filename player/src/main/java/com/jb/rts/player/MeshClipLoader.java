@@ -115,6 +115,12 @@ public final class MeshClipLoader {
                     + "' skipped " + loaded.skippedTriangles
                     + " triangle(s) that reference non-existent vertices.");
             }
+            if (loaded.excludedMotifTriangles > 0) {
+                // Expected for an authored pattern: the motif artwork is painted from the atlas.
+                Gdx.app.log("MeshClipLoader", "'" + MeshFileResolver.shortName(path) + "': "
+                    + loaded.excludedMotifTriangles + " pattern-motif triangle(s) are baked into "
+                    + "the pattern atlas and were excluded from the geometry.");
+            }
             convertExportToWorldYUp(loaded);
             this.exportTexture = loadExportTexture(path, loaded);
             this.exportPattern = loadExportPattern(path, loaded);

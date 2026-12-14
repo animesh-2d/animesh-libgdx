@@ -21,6 +21,13 @@ import java.util.List;
  * <p>Bones without any influence are dropped, unweighted vertices are bound to a synthetic
  * {@value #BIND_POSE_BONE} identity row, and frames sharing a keyframe time are merged (the last
  * pose at that time wins) so the GPU never sees a zero-length interval.
+ *
+ * <p><b>Pattern motifs.</b> The version-4 {@code boneIds}/{@code weights} tables are written over
+ * <b>every</b> expanded triangle corner of the file, including the objects
+ * {@link MeshExportLoader} drops because they are pattern motifs (already baked into
+ * {@code patterns_atlas.png}). The parser compacts them through the loader's kept-index map, so
+ * the resulting {@link MeshSkin} is aligned with the motif-free topology that
+ * {@code VatSkinBaker} bakes.
  */
 final class SkinExportParser {
 
@@ -41,13 +48,25 @@ final class SkinExportParser {
 
     private SkinExportParser() {}
 
-    /** Returns {@code null} when the export has no usable bone data. */
+    /**
+     * Returns {@code null} when the export has no usable bone data.
+     *
+     * @param expandedCount       kept expanded vertices (motif triangles already dropped)
+     * @param sourceExpandedCount expanded corners of <b>every</b> object, motif objects included —
+     *                            the layout the export's own {@code skin} tables use
+     * @param keptSourceIndex     kept corner → source corner index (identity when no motif was
+     *                            dropped); used to compact those tables
+     */
     static Parsed parse(JsonValue root, List<Short> sharedRefs, int sharedCount,
-                        int expandedCount) {
+                        int expandedCount, int sourceExpandedCount,
+                        int[] keptSourceIndex) {
         JsonValue skinNode = root.get("skin");
         if (skinNode != null) {
-            return parseVersion4(skinNode, root, expandedCount);
+            return parseVersion4(skinNode, root, expandedCount, sourceExpandedCount,
+                keptSourceIndex);
         }
+        // The legacy path resolves the influences from the *shared* weight rows through the
+        // (already motif-free) corner refs, so it needs no compaction.
         return parseLegacy(root.get("bones"), root, sharedRefs, sharedCount, expandedCount);
     }
 
@@ -55,7 +74,8 @@ final class SkinExportParser {
     // Version 4: explicit skin block + pre-baked matrices
     // =======================================================================
 
-    private static Parsed parseVersion4(JsonValue skin, JsonValue root, int expandedCount) {
+    private static Parsed parseVersion4(JsonValue skin, JsonValue root, int expandedCount,
+                                        int sourceExpandedCount, int[] keptSourceIndex) {
         int influences = skin.getInt("influences", 3);
         JsonValue namesNode = skin.get("boneNames");
         if (namesNode == null || namesNode.size == 0) return null;
@@ -83,29 +103,73 @@ final class SkinExportParser {
         JsonValue idsNode = skin.get("boneIds");
         JsonValue weightsNode = skin.get("weights");
         if (idsNode == null || weightsNode == null) return null;
-        int expected = expandedCount * influences;
-        if (idsNode.size != expected || weightsNode.size != expected) {
+        // The editor writes these tables over *every* expanded corner, motif objects included.
+        // MeshExportLoader dropped the motifs from the topology, so their entries are dropped
+        // here through the same kept-index map (otherwise every later vertex would be skinned by
+        // its neighbour's bones). A table that already matches the motif-free count is used as-is.
+        int keptExpected   = expandedCount * influences;
+        int sourceExpected = sourceExpandedCount * influences;
+        boolean dropMotifs = idsNode.size == sourceExpected && sourceExpected != keptExpected;
+        if ((idsNode.size != keptExpected && !dropMotifs) || weightsNode.size != idsNode.size) {
             throw new IllegalArgumentException("Skin block declares " + idsNode.size
-                + " bone ids / " + weightsNode.size + " weights, expected " + expected + ".");
+                + " bone ids / " + weightsNode.size + " weights, expected "
+                + sourceExpected + ".");
         }
-        int[] ids = new int[expected];
-        float[] weights = new float[expected];
-        for (int i = 0; i < expected; i++) {
+        int[] ids = new int[idsNode.size];
+        float[] weights = new float[idsNode.size];
+        for (int i = 0; i < ids.length; i++) {
             ids[i] = idsNode.get(i).asInt();
             weights[i] = weightsNode.get(i).asFloat();
+        }
+        if (dropMotifs) {
+            ids = keepPerVertex(ids, influences, keptSourceIndex);
+            weights = keepPerVertex(weights, influences, keptSourceIndex);
         }
 
         int[] sourceVertex = null;
         JsonValue sourceNode = skin.get("sourceVertex");
-        if (sourceNode != null && sourceNode.size == expandedCount) {
-            sourceVertex = new int[expandedCount];
-            for (int i = 0; i < expandedCount; i++) sourceVertex[i] = sourceNode.get(i).asInt();
+        if (sourceNode != null
+                && (sourceNode.size == expandedCount || sourceNode.size == sourceExpandedCount)) {
+            sourceVertex = new int[sourceNode.size];
+            for (int i = 0; i < sourceVertex.length; i++) {
+                sourceVertex[i] = sourceNode.get(i).asInt();
+            }
+            if (sourceVertex.length != expandedCount) {
+                sourceVertex = keepPerVertex(sourceVertex, 1, keptSourceIndex);
+            }
         }
 
         int bindPoseRow = skin.getInt("bindPoseRow", -1);
         MeshSkin meshSkin = new MeshSkin(boneNames, influences, ids, weights, sourceVertex,
             bindPoseRow, cx, cy, dx, dy);
         return new Parsed(meshSkin, parseClips(root, meshSkin, true));
+    }
+
+    /**
+     * Compacts a per-expanded-corner table to the vertices {@link MeshExportLoader} kept, using
+     * the topology's kept → source index map. Positions that belonged to a dropped pattern motif
+     * are simply not copied.
+     *
+     * @param values          source table ({@code vertexCount * stride} entries)
+     * @param stride          entries per vertex (e.g. {@code influences}, or {@code 1})
+     * @param keptSourceIndex kept corner → source corner index
+     * @return a new table holding exactly the kept vertices, in topology order
+     */
+    private static int[] keepPerVertex(int[] values, int stride, int[] keptSourceIndex) {
+        int[] kept = new int[keptSourceIndex.length * stride];
+        for (int i = 0; i < keptSourceIndex.length; i++) {
+            System.arraycopy(values, keptSourceIndex[i] * stride, kept, i * stride, stride);
+        }
+        return kept;
+    }
+
+    /** {@link #keepPerVertex(int[], int, int[])} for the weight table. */
+    private static float[] keepPerVertex(float[] values, int stride, int[] keptSourceIndex) {
+        float[] kept = new float[keptSourceIndex.length * stride];
+        for (int i = 0; i < keptSourceIndex.length; i++) {
+            System.arraycopy(values, keptSourceIndex[i] * stride, kept, i * stride, stride);
+        }
+        return kept;
     }
 
     // =======================================================================

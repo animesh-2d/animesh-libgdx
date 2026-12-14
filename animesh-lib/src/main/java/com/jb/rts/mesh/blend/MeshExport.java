@@ -146,6 +146,17 @@ public final class MeshExport {
     public final int skippedTriangles;
 
     /**
+     * Number of triangles that were <b>left out</b> because they belong to a pattern <b>motif</b>
+     * object — one marked {@code "motif": true}, or whose {@code "id"} a version-12 layer names
+     * in {@code pattern.layers[*].motif.objectId}. Such artwork is already baked into
+     * {@code patterns_atlas.png} and is painted by the pattern shaders, so it must not be drawn a
+     * second time and must not stretch the bounds/hitboxes derived from {@link #meshes} (see
+     * {@link MeshExportLoader}). Informational only: a non-zero value is the healthy case for an
+     * export with motif objects, not damage.
+     */
+    public final int excludedMotifTriangles;
+
+    /**
      * Model texture of the export — the bare file name the mesheditor wrote
      * ({@code "textureFile"}, version 6), resolved relative to the export file. {@code null}
      * when the mesh has none: such exports are drawn with their per-corner palette colours.
@@ -225,7 +236,8 @@ public final class MeshExport {
 
     MeshExport(String name, String measurement, boolean yUp, ColorPalette palette,
                List<BlendableMesh> meshes, MeshSkin skin, List<MeshSkinClip> skinClips,
-               int sharedVertexCount, int skippedTriangles, boolean[] stepVertices,
+               int sharedVertexCount, int skippedTriangles, int excludedMotifTriangles,
+               boolean[] stepVertices,
                java.util.Map<String, boolean[]> animationStepFrames,
                java.util.Map<String, float[]> animationFrameTimes,
                java.util.Map<String, Float> animationFps,
@@ -242,6 +254,7 @@ public final class MeshExport {
             ? Collections.unmodifiableList(skinClips) : Collections.emptyList();
         this.sharedVertexCount = sharedVertexCount;
         this.skippedTriangles = skippedTriangles;
+        this.excludedMotifTriangles = excludedMotifTriangles;
         this.stepVertices = stepVertices != null ? stepVertices : new boolean[0];
         this.animationStepFrames = animationStepFrames != null
             ? Collections.unmodifiableMap(animationStepFrames) : Collections.emptyMap();
