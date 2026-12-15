@@ -14,6 +14,13 @@ import com.badlogic.gdx.utils.JsonValue;
  * (across and along the flow); {@link #scale()} is the motif stamp size in cells, where values
  * above {@code 1} enlarge the stamp beyond its cell so neighbouring stamps overlap. Exports
  * before version 13 only carry the legacy single {@code step}, which fills both axes.</p>
+ *
+ * <p>{@link #flowStretch()} ({@code 0..1}, default {@code 0}) blends the lattice between the
+ * rigid island-local world UV and the solved flow coordinates, so {@code 0} keeps every motif the
+ * same size in mesh units; {@link #chevronAngle()} ({@code 0..45°}, default {@code 0}) tilts even
+ * columns by {@code -angle} and odd columns by {@code +angle}. Both are additive version-14
+ * fields, and both are rendered by exactly the same GLSL as the editor preview
+ * ({@code vat.frag} / {@code GLPatternRenderer}).</p>
  */
 public record PatternLayerInfo(
     int bit,
@@ -30,6 +37,8 @@ public record PatternLayerInfo(
     float baseAngle,
     float fanAngle,
     float jitterAngle,
+    float flowStretch,
+    float chevronAngle,
     float opacity,
     PatternBlend blend,
     float atlasU0,
@@ -51,12 +60,23 @@ public record PatternLayerInfo(
 
     /**
      * Smallest/largest motif scale. {@link #MAX_SCALE} must stay in sync with the shader's
-     * {@code 3x3} neighbour kernel and {@code PatternLayer.MAX_SCALE} in the editor: a stamp
-     * wider than three cells would clip at the kernel edge.
+     * neighbour kernel (radius {@code ceil(scale/2 - 0.5)} rings) and
+     * {@code PatternLayer.MAX_SCALE} in the editor: one ring is exact up to {@code 3}, five rings
+     * reach the {@code 10} maximum.
      */
-    public static final float MIN_SCALE = 0.25f;
-    public static final float MAX_SCALE = 3.0f;
+    public static final float MIN_SCALE = 0.10f;
+    public static final float MAX_SCALE = 10.0f;
     public static final float DEFAULT_SCALE = 1.0f;
+
+    /** {@code 0} = rigid island-local world lattice, {@code 1} = solved flow coordinates. */
+    public static final float MIN_FLOW_STRETCH = 0f;
+    public static final float MAX_FLOW_STRETCH = 1f;
+    public static final float DEFAULT_FLOW_STRETCH = 0f;
+
+    /** Alternating per-column stamp tilt in degrees; {@code 0} is strictly flow aligned. */
+    public static final float MIN_CHEVRON_ANGLE = 0f;
+    public static final float MAX_CHEVRON_ANGLE = 45f;
+    public static final float DEFAULT_CHEVRON_ANGLE = 0f;
 
     public PatternLayerInfo {
         if (bit < 0 || bit >= MAX_LAYERS) {
@@ -85,6 +105,8 @@ public record PatternLayerInfo(
         baseAngle = finite(baseAngle);
         fanAngle = finite(fanAngle);
         jitterAngle = finite(jitterAngle);
+        flowStretch = clamp(finite(flowStretch), MIN_FLOW_STRETCH, MAX_FLOW_STRETCH);
+        chevronAngle = clamp(finite(chevronAngle), MIN_CHEVRON_ANGLE, MAX_CHEVRON_ANGLE);
         opacity = clamp01(finite(opacity));
         atlasU0 = finite(atlasU0);
         atlasV0 = finite(atlasV0);
@@ -95,11 +117,29 @@ public record PatternLayerInfo(
     }
 
     /**
+     * Source-compatible constructor for a version-13 layer (no shape controls): both
+     * {@code flowStretch} and {@code chevronAngle} default to {@code 0}, which keeps the historic
+     * flow-aligned, uniform lattice.
+     */
+    public PatternLayerInfo(int bit, String name, String maskFile, int flowIndex,
+                            float stepU, float stepV, float scale, boolean planar,
+                            float offsetU, float offsetV, float stagger, float baseAngle,
+                            float fanAngle, float jitterAngle, float opacity,
+                            PatternBlend blend, float atlasU0, float atlasV0,
+                            float atlasU1, float atlasV1, int dominantIndex,
+                            float averageCoverage) {
+        this(bit, name, maskFile, flowIndex, stepU, stepV, scale, planar, offsetU, offsetV,
+            stagger, baseAngle, fanAngle, jitterAngle, DEFAULT_FLOW_STRETCH,
+            DEFAULT_CHEVRON_ANGLE, opacity, blend, atlasU0, atlasV0, atlasU1, atlasV1,
+            dominantIndex, averageCoverage);
+    }
+
+    /**
      * Source-compatible constructor for the pre-13 single-step layer: both axes receive
-     * {@code step} and the motif scale stays {@code 1}.
+     * {@code step}, the motif scale stays {@code 1} and the shape controls stay {@code 0}.
      *
-     * @deprecated use the canonical constructor with independent {@code stepU}/{@code stepV} and
-     *             {@code scale}
+     * @deprecated use the canonical constructor with independent {@code stepU}/{@code stepV},
+     *             {@code scale}, {@code flowStretch} and {@code chevronAngle}
      */
     @Deprecated
     public PatternLayerInfo(int bit, String name, String maskFile, int flowIndex, float step,
@@ -149,6 +189,9 @@ public record PatternLayerInfo(
             node.getFloat("baseAngle", 0f),
             node.getFloat("fanAngle", 0f),
             node.getFloat("jitterAngle", 0f),
+            // Version-14 shape controls; absent fields keep the historic flow-aligned look.
+            node.getFloat("flowStretch", DEFAULT_FLOW_STRETCH),
+            node.getFloat("chevronAngle", DEFAULT_CHEVRON_ANGLE),
             node.getFloat("opacity", 1f),
             PatternBlend.fromJson(node.getString("blend", "normal")),
             u0, v0, u1, v1,
@@ -192,7 +235,11 @@ public record PatternLayerInfo(
         return Float.isFinite(value) ? value : 0f;
     }
 
+    private static float clamp(float value, float min, float max) {
+        return value < min ? min : (value > max ? max : value);
+    }
+
     private static float clamp01(float value) {
-        return value < 0f ? 0f : (value > 1f ? 1f : value);
+        return clamp(value, 0f, 1f);
     }
 }

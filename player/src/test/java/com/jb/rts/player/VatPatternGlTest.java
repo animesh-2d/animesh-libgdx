@@ -51,6 +51,8 @@ class VatPatternGlTest {
     void patternLayerPaintsWithTheInstanceMask(@TempDir File dir) throws Exception {
         writePng(new File(dir, "patterns_atlas.png"), (x, y) -> 0xFF000100);
         writePng(new File(dir, "pattern_mask_0.png"), (x, y) -> 0xFFFFFFFF);
+        // direction map: confidence 0 = keep the stamp on the world lattice (no rotation).
+        writePng(new File(dir, "pattern_flow_0.png"), (x, y) -> 0xFF000000);
         writePng(new File(dir, "pattern_flow_coord_0.png"), (x, y) -> 0xFF000000);
 
         ColorPalette palette = new ColorPalette();
@@ -97,6 +99,7 @@ class VatPatternGlTest {
     void patternPaletteRowTintsEveryInstance(@TempDir File dir) throws Exception {
         writePng(new File(dir, "patterns_atlas.png"), (x, y) -> 0xFF000100);
         writePng(new File(dir, "pattern_mask_0.png"), (x, y) -> 0xFFFFFFFF);
+        writePng(new File(dir, "pattern_flow_0.png"), (x, y) -> 0xFF000000);
         writePng(new File(dir, "pattern_flow_coord_0.png"), (x, y) -> 0xFF000000);
 
         ColorPalette palette = new ColorPalette();

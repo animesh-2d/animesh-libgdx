@@ -96,6 +96,35 @@ class PatternSetInfoTest {
     }
 
     @Test
+    void parsesVersion14ShapeControls() {
+        PatternLayerInfo layer = PatternLayerInfo.fromJson(new JsonReader().parse(
+            "{\"bit\":2,\"step\":10,\"flowStretch\":0.75,\"chevronAngle\":30,"
+                + "\"atlasRect\":[0.0,0.0,1.0,1.0]}"));
+
+        assertEquals(0.75f, layer.flowStretch(), 1e-6f);
+        assertEquals(30f, layer.chevronAngle(), 1e-6f);
+    }
+
+    @Test
+    void shapeControlsAreClampedAndDefaultToTheHistoricAlignment() {
+        PatternLayerInfo high = PatternLayerInfo.fromJson(new JsonReader().parse(
+            "{\"bit\":0,\"step\":10,\"flowStretch\":3,\"chevronAngle\":90}"));
+        assertEquals(PatternLayerInfo.MAX_FLOW_STRETCH, high.flowStretch(), 1e-6f);
+        assertEquals(PatternLayerInfo.MAX_CHEVRON_ANGLE, high.chevronAngle(), 1e-6f);
+
+        PatternLayerInfo low = PatternLayerInfo.fromJson(new JsonReader().parse(
+            "{\"bit\":0,\"step\":10,\"flowStretch\":-1,\"chevronAngle\":-20}"));
+        assertEquals(0f, low.flowStretch(), 1e-6f);
+        assertEquals(0f, low.chevronAngle(), 1e-6f);
+
+        // A v13 export has neither field; both must keep the flow-aligned, uniform lattice.
+        PatternLayerInfo legacy = PatternLayerInfo.fromJson(
+            new JsonReader().parse("{\"bit\":0,\"step\":10}"));
+        assertEquals(PatternLayerInfo.DEFAULT_FLOW_STRETCH, legacy.flowStretch(), 1e-6f);
+        assertEquals(PatternLayerInfo.DEFAULT_CHEVRON_ANGLE, legacy.chevronAngle(), 1e-6f);
+    }
+
+    @Test
     void scaleIsClampedToTheShaderKernelRange() {
         assertEquals(PatternLayerInfo.MAX_SCALE, PatternLayerInfo.fromJson(
             new JsonReader().parse("{\"bit\":0,\"step\":10,\"scale\":99}")).scale(), 1e-6f);

@@ -30,6 +30,7 @@ uniform float u_hasTexture;  // 1.0 = sample u_texture instead of v_color
 __PATTERN_ATLAS_UNIFORM__
 __PATTERN_MASKS_UNIFORM__
 __PATTERN_FLOW_UNIFORM__
+__PATTERN_FLOW_DIR_UNIFORM__
 __PATTERN_PALETTE_UNIFORM__
 uniform float u_hasPatternData;   // 1.0 = the batch has pattern assets
 uniform float u_hasPatternFlow;   // 1.0 = a_patternFlow selects the slice (v14)
@@ -43,6 +44,7 @@ uniform vec4  u_patternRange[16]; // flow range (minU, maxU, minV, maxV)
 uniform vec4  u_patternLattice[16]; // (stepU, stepV, stagger, scale)
 uniform vec4  u_patternOffset[16];  // (offsetU, offsetV, baseAngle, fanAngle)
 uniform vec4  u_patternDetail[16];  // (jitterAngle, opacity, planar, flowIndex)
+uniform vec4  u_patternAdapt[16];   // (flowStretch 0..1, chevronAngle 0..45°, -, -)
 uniform vec4  u_patternBits[16];    // (bit, blendCode, dominantIndex, averageCoverage)
 
 uniform vec4  u_overrideColor;
@@ -108,13 +110,46 @@ vec3 paletteColor(float index255) {
         vec2((index255 + 0.5) / 256.0, (float(row) + 0.5) / float(rows))).rgb;
 }
 
-/** Per-cell rotation: planar badges use only the base angle. */
-float patternAngle(vec4 offset, float jitterAngle, float planar, float column, float row) {
-    return radians(planar > 0.5
-            ? offset.z
-            : offset.z + column * offset.w
-                    + (fract(sin(dot(vec2(column, row), vec2(127.1, 311.7))) * 43758.5453)
-                            - 0.5) * jitterAngle);
+/**
+ * Stamp rotation (radians) that keeps the motif parallel to the flow arrows.
+ *
+ * `u_patternFlowDir` is one slice per connected object and holds the exported
+ * `pattern_flow_<i>.png` bytes: R = flow angle (0..1 = 0..360°), G = confidence. Sample it with a
+ * nearest filter - the angle wraps from 255 back to 0, so linear filtering would invent a 180°
+ * band across that seam. A texel with confidence 0 returns 0 and keeps the stamp on the world
+ * lattice (planar badges never reach this code).
+ *
+ * The pattern UV V axis grows with the mesh Y axis everywhere in this feature, and the atlas and
+ * coordinate maps are baked in the same frame, so the decoded (cos, sin) pair needs no extra Y
+ * flip: direction and lattice live in one frame. The motif is sampled with R(angle), so its long
+ * axis (atlas +U) shows up rotated by -angle. The lattice's own +U axis is the mesh axis only
+ * while flowStretch is 0; at 1 the solver integrates it across the flow (R90 of it), and
+ * following that frame is what stops a stretched lattice from turning every motif by 90°.
+ */
+float patternFlowRotation(int flowSlice, float flowStretch) {
+    vec4 dirRaw = texture(u_patternFlowDir, vec3(v_patternUv, float(flowSlice)));
+    if (dirRaw.g <= 0.0) return 0.0;
+    vec2 flowDir = vec2(cos(dirRaw.r * 6.28318530718),
+                        sin(dirRaw.r * 6.28318530718));
+    float flowAngle = atan(flowDir.y, flowDir.x);
+    vec2 frameDir = mix(vec2(1.0, 0.0), vec2(-flowDir.y, flowDir.x), flowStretch);
+    if (dot(frameDir, frameDir) < 1e-8) return 0.0;
+    return atan(frameDir.y, frameDir.x) - flowAngle;
+}
+
+/**
+ * Per-cell rotation: planar badges use only the base angle. Skeleton layers add the fan angle
+ * per column, the alternating chevron tilt (even columns -chevronAngle, odd columns
+ * +chevronAngle) and the flow-derived `flowRotation`; 0 for chevron/jitter keeps every stamp
+ * strictly aligned with the flow arrows.
+ */
+float patternAngle(vec4 offset, float jitterAngle, float chevronAngle, float planar,
+                   float column, float row, float flowRotation) {
+    if (planar > 0.5) return radians(offset.z);
+    float alternating = mod(column, 2.0) * 2.0 - 1.0;
+    return radians(offset.z + column * offset.w + alternating * chevronAngle
+            + (fract(sin(dot(vec2(column, row), vec2(127.1, 311.7))) * 43758.5453)
+                    - 0.5) * jitterAngle) + flowRotation;
 }
 
 /**
@@ -151,18 +186,21 @@ vec4 patternLayer(int layer) {
     vec4 lattice = u_patternLattice[layer]; // (stepU, stepV, stagger, scale)
     vec4 detail = u_patternDetail[layer];   // (jitter, opacity, planar, flow)
     vec4 offset = u_patternOffset[layer];   // (offsetU, offsetV, baseAngle, fanAngle)
+    vec4 adapt = u_patternAdapt[layer];     // (flowStretch 0..1, chevronAngle 0..45°)
     float stepU = max(lattice.x, 1e-4);
     float stepV = max(lattice.y, 1e-4);
     float stagger = lattice.z;
-    // The 3x3 neighbour kernel below is exact up to scale 3: a fragment's centred cell
-    // position stays in [-0.5, 0.5), so a stamp centred two cells away can only reach it
-    // once scale > 3. Keep this clamp in sync with PatternLayer.MAX_SCALE.
-    float scale = clamp(lattice.w, 0.05, 3.0);
+    // Motif scale 0.10..10 (PatternLayerInfo.MAX_SCALE); the neighbour kernel below follows it:
+    // a stamp of `scale` cells reaches the cells within ceil(scale/2 - 0.5) rings.
+    float scale = clamp(lattice.w, 0.05, 10.0);
     float planar = detail.z;
+    float flowStretch = clamp(adapt.x, 0.0, 1.0);
+    float chevronAngle = clamp(adapt.y, 0.0, 45.0);
     vec4 range = u_patternRange[layer];
 
     float fu;
     float fv;
+    float flowRotation = 0.0;
     if (planar > 0.5) {
         // Rigid badge: use the island-local UV when the export carries it. The fallback keeps
         // old v12 exports readable, although their lattice phase includes the island packing.
@@ -176,8 +214,18 @@ vec4 patternLayer(int layer) {
             ? int(v_patternFlow + 0.5)
             : int(detail.w + 0.5);
         vec4 raw = sampleFlow(v_patternUv, flowSlice);
-        fu = mix(range.x, range.y, decode16(raw.rg)) + offset.x;
-        fv = mix(range.z, range.w, decode16(raw.ba)) + offset.y;
+        float flowU = mix(range.x, range.y, decode16(raw.rg)) + offset.x;
+        float flowV = mix(range.z, range.w, decode16(raw.ba)) + offset.y;
+        // Flow stretch: 1 keeps the solved flow parametrization (its local gradient drifts in
+        // narrow regions, so the motif stretches there); 0 keeps the rigid island-local world
+        // lattice, which is uniform in mesh units. The blend is a straight mix of both
+        // coordinate sets and therefore continuous (no lattice seams).
+        vec2 worldUv = u_hasPatternLocalUv > 0.5 ? v_patternLocalUv : v_patternUv;
+        fu = mix(worldUv.x * u_patternWorldSpan + offset.x, flowU, flowStretch);
+        fv = mix(worldUv.y * u_patternWorldSpan + offset.y, flowV, flowStretch);
+        // Base rotation 0 = parallel to the flow arrows: rotate the stamp with the same
+        // direction field the editor's arrows are sampled from.
+        flowRotation = patternFlowRotation(flowSlice, flowStretch);
     }
 
     // Independent spacing per axis: tight columns and wide rows are one setting each.
@@ -194,13 +242,15 @@ vec4 patternLayer(int layer) {
     vec4 rect = u_patternRect[layer];
 
     vec4 accum = patternStamp(rect, centred, scale,
-            patternAngle(offset, detail.x, planar, column, row),
+            patternAngle(offset, detail.x, chevronAngle, planar, column, row, flowRotation),
             coverage, detail.y, fade, flags.z, flags.w);
     // scale <= 1 is the non-overlapping fast path: exactly one atlas lookup. Only a larger
-    // stamp can cross its cell edge, so the remaining 8 neighbours are skipped by the guard.
+    // stamp can cross its cell edge. A stamp of `scale` cells reaches ceil(scale/2 - 0.5) rings:
+    // one ring is exact up to scale 3, five rings (an 11x11 cell neighbourhood) at MAX_SCALE.
     if (scale > 1.0) {
-        for (int dy = -1; dy <= 1; dy++) {
-            for (int dx = -1; dx <= 1; dx++) {
+        int reach = int(ceil(scale * 0.5 - 0.5));
+        for (int dy = -reach; dy <= reach; dy++) {
+            for (int dx = -reach; dx <= reach; dx++) {
                 if (dx == 0 && dy == 0) continue;
                 float cx = column + float(dx);
                 // Every column carries its own brick phase, so the row base moves with it.
@@ -208,7 +258,8 @@ vec4 patternLayer(int layer) {
                 float cy = floor(gy) + float(dy);
                 vec2 neighbour = vec2(grid.x - cx, gy - cy) - 0.5;
                 vec4 stamp = patternStamp(rect, neighbour, scale,
-                        patternAngle(offset, detail.x, planar, cx, cy),
+                        patternAngle(offset, detail.x, chevronAngle, planar, cx, cy,
+                            flowRotation),
                         coverage, detail.y, fade, flags.z, flags.w);
                 accum = vec4(stamp.rgb + accum.rgb * (1.0 - stamp.a),
                              stamp.a + accum.a * (1.0 - stamp.a));

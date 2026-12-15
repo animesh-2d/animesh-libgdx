@@ -30,7 +30,8 @@ import java.nio.IntBuffer;
  *       {@code a_weights} (vec3, Usage.Generic unit 1).</li>
  *   <li><b>Optional pattern buffer</b> — {@code a_patternUv} (vec2) per expanded vertex, uploaded
  *       only when the mesh carries a version-12 pattern UV channel
- *       ({@link VatMeshData#hasPatternUvs()}). The layer textures and the 32-bit per-instance
+ *       ({@link VatMeshData#hasPatternUvs()}). The layer textures (atlas, coverage masks, flow
+ *       coordinates and flow <b>directions</b>) and the 32-bit per-instance
  *       mask ({@code a_instancePatternMask}) select and paint the layers; both are optional, so an
  *       unpainted mesh is byte-identical to before.</li>
  *   <li><b>Optional UV VBO</b> — {@code a_texcoord0} (vec2) per expanded vertex, uploaded only

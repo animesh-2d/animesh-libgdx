@@ -5,12 +5,15 @@ import com.badlogic.gdx.utils.JsonValue;
 /**
  * One baked flow/coordinate field of a version-12 pattern export.
  *
- * <p>{@link #file()} is the direction image (angle R, confidence G) and is tooling data only.
- * The runtime samples {@link #coordFile()} and decodes its 16-bit-per-axis coordinates through
+ * <p>{@link #file()} is the direction image (angle R, confidence G) the runtime rotates every
+ * skeleton stamp with - the same bytes the editor preview uses, so base rotation {@code 0°}
+ * follows the flow arrows. The runtime samples {@link #coordFile()} and decodes its
+ * 16-bit-per-axis coordinates through
  * {@link #minU()}/{@link #maxU()}/{@link #minV()}/{@link #maxV()}. The field is identified by
- * {@link #index()} and referenced from a {@link PatternLayerInfo#flowIndex()}.
+ * {@link #index()} and referenced from a {@link PatternLayerInfo#flowIndex()} (a pre-14 leftover;
+ * version-14 exports select the field per vertex with {@code a_patternFlow}).
  *
- * @param index      field index, {@code 0..3}
+ * @param index      field index, {@code 0..}
  * @param width      coordinate-map width in texels
  * @param height     coordinate-map height in texels
  * @param file       direction PNG beside the export

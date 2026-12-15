@@ -21,8 +21,9 @@ import com.jb.rts.mesh.pattern.PatternSetInfo;
 
 /**
  * GPU resources of a surface pattern: the palette-index atlas, one coverage mask per layer, a flow
- * coordinate <b>texture array</b> (one slice per connected object, version 14) and a 256-wide
- * palette texture with one row per palette variant (4 rows by default).
+ * coordinate <b>texture array</b> and a flow <b>direction</b> texture array (both with one slice
+ * per connected object, version 14) plus a 256-wide palette texture with one row per palette
+ * variant (4 rows by default).
  *
  * <p>Load once per export (or per faction, when the palette differs) and hand the object to every
  * {@link VatInstancedMesh} that draws that mesh. The batch only binds the textures and uploads the
@@ -38,14 +39,15 @@ import com.jb.rts.mesh.pattern.PatternSetInfo;
  * }</pre>
  *
  * <p>The atlas is sampled at LOD 0 and uses nearest filtering: its RGB channels are palette
- * indices, so mip-mapping would average two unrelated colours. Coverage masks and flow maps use
- * linear filtering (continuous fields); the palette uses nearest so rows never blend.
+ * indices, so mip-mapping would average two unrelated colours. Coverage masks and flow-coordinate
+ * maps use linear filtering (continuous fields); the flow <b>direction</b> map uses nearest
+ * filtering because the angle wraps from 255 back to 0 (linear filtering would invent a 180° band
+ * at that seam). The palette uses nearest so rows never blend.
  */
 public final class VatPatternAssets implements Disposable {
 
     /** Maximum layers the fragment shader can draw; the instance mask still has 32 bits. */
     public static final int MAX_LAYERS = VatShaders.MAX_PATTERN_LAYERS;
-    private static final int MAX_FLOWS = PatternLayerInfo.MAX_FLOW_FIELDS;
 
     /** Default number of 256-wide palette rows (0 = default, 1..3 = runtime variants). */
     public static final int DEFAULT_PALETTE_ROWS = 4;
@@ -55,6 +57,11 @@ public final class VatPatternAssets implements Disposable {
     private final TextureArray masks;
     /** One coordinate-map slice per connected object (version 14), or {@code null} without fields. */
     private final TextureArray flows;
+    /**
+     * One direction-map slice per connected object (angle R, confidence G), or {@code null}
+     * without fields. The shader rotates every skeleton stamp with it.
+     */
+    private final TextureArray flowDirections;
     private final Texture palette;
     private final Pixmap palettePixmap;
     private final int paletteRows;
@@ -65,26 +72,28 @@ public final class VatPatternAssets implements Disposable {
     /**
      * Packed layer uniforms, uploaded once in {@link #applyUniforms(ShaderProgram)}.
      * {@code lattices} = {@code (stepU, stepV, stagger, scale)}, {@code offsets} =
-     * {@code (offsetU, offsetV, baseAngle, fanAngle)}; the two arrays share the six existing
-     * {@code vec4[16]} slots, so the pattern pass adds no uniforms.
+     * {@code (offsetU, offsetV, baseAngle, fanAngle)}, {@code adapts} =
+     * {@code (flowStretch 0..1, chevronAngle 0..45°, 0, 0)}.
      */
     private final float[] rects = new float[MAX_LAYERS * 4];
     private final float[] ranges = new float[MAX_LAYERS * 4];
     private final float[] lattices = new float[MAX_LAYERS * 4];
     private final float[] offsets = new float[MAX_LAYERS * 4];
     private final float[] details = new float[MAX_LAYERS * 4];
+    private final float[] adapts = new float[MAX_LAYERS * 4];
     private final float[] bits = new float[MAX_LAYERS * 4];
 
     private boolean disposed;
 
     private VatPatternAssets(PatternSetInfo info, Texture atlas, TextureArray masks,
-                             TextureArray flows, Texture palette, Pixmap palettePixmap,
-                             int paletteRows, ColorPalette sourcePalette,
+                             TextureArray flows, TextureArray flowDirections, Texture palette,
+                             Pixmap palettePixmap, int paletteRows, ColorPalette sourcePalette,
                              float[] sharedFlowRange) {
         this.info = info;
         this.atlas = atlas;
         this.masks = masks;
         this.flows = flows;
+        this.flowDirections = flowDirections;
         this.palette = palette;
         this.palettePixmap = palettePixmap;
         this.paletteRows = paletteRows;
@@ -129,6 +138,15 @@ public final class VatPatternAssets implements Disposable {
         return flows;
     }
 
+    /**
+     * Flow-direction texture array (angle R, confidence G; one slice per object), or
+     * {@code null} without fields. Sampled with a nearest filter so the 255→0 angle wrap cannot
+     * produce a 180° band.
+     */
+    public TextureArray flowDirections() {
+        return flowDirections;
+    }
+
     @Override
     public void dispose() {
         if (disposed) return;
@@ -136,6 +154,7 @@ public final class VatPatternAssets implements Disposable {
         if (atlas != null) atlas.dispose();
         if (masks != null) masks.dispose();
         if (flows != null) flows.dispose();
+        if (flowDirections != null) flowDirections.dispose();
         if (palette != null) palette.dispose();
         if (palettePixmap != null) palettePixmap.dispose();
     }
@@ -197,6 +216,7 @@ public final class VatPatternAssets implements Disposable {
         Texture atlas = null;
         TextureArray masks = null;
         TextureArray flows = null;
+        TextureArray flowDirections = null;
         Pixmap palettePixmap = null;
         Texture paletteTexture = null;
         try {
@@ -215,7 +235,9 @@ public final class VatPatternAssets implements Disposable {
             masks.setFilter(TextureFilter.Linear, TextureFilter.Linear);
             masks.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
 
-            flows = createFlowArray(info, exportDir);
+            FlowArrays flowArrays = createFlowArrays(info, exportDir);
+            flows = flowArrays.coordinates();
+            flowDirections = flowArrays.directions();
 
             palettePixmap = new Pixmap(256, paletteRows, Pixmap.Format.RGBA8888);
             palettePixmap.setBlending(Pixmap.Blending.None);
@@ -224,7 +246,7 @@ public final class VatPatternAssets implements Disposable {
 
             float[] sharedRange = info.perObjectFlow() ? sharedRange(info) : null;
             VatPatternAssets assets = new VatPatternAssets(info, atlas, masks, flows,
-                paletteTexture, palettePixmap, paletteRows, palette, sharedRange);
+                flowDirections, paletteTexture, palettePixmap, paletteRows, palette, sharedRange);
             // Every row starts as the authored palette; a caller can replace rows 1..N with
             // faction variants without ever exposing an uninitialised (transparent) row.
             for (int row = 0; row < paletteRows; row++) {
@@ -235,56 +257,130 @@ public final class VatPatternAssets implements Disposable {
             disposeQuietly(atlas);
             disposeQuietly(masks);
             disposeQuietly(flows);
+            disposeQuietly(flowDirections);
             disposeQuietly(paletteTexture);
             disposeQuietly(palettePixmap);
             throw e;
         }
     }
 
+    /** Both per-object flow texture arrays a version-14 pattern needs. */
+    private record FlowArrays(TextureArray coordinates, TextureArray directions) {}
+
     /**
-     * Uploads one coordinate-map slice per connected object. A texture array needs equal
-     * dimensions, so a pre-14 export whose fields were sized differently is resampled onto the
-     * first field's grid (nearest, which keeps the 16-bit texel values exact).
+     * Loads the two per-object flow texture arrays: the baked <b>coordinates</b> the lattice
+     * samples and the <b>directions</b> (angle R, confidence G) the stamps rotate with - the same
+     * bytes the editor preview uses, so a skeleton layer with base rotation {@code 0°} follows the
+     * flow arrows in game. A texture array needs equal dimensions, so a pre-14 export whose fields
+     * were sized differently is resampled onto the first coordinate grid (nearest, which keeps the
+     * 16-bit texel values and the direction bytes exact).
      */
-    private static TextureArray createFlowArray(PatternSetInfo info, FileHandle dir) {
+    private static FlowArrays createFlowArrays(PatternSetInfo info, FileHandle dir) {
         PatternFlowInfo[] fields = info.flowFields();
-        if (fields.length == 0) return null;
+        if (fields.length == 0) return new FlowArrays(null, null);
         int depth = 0;
         for (PatternFlowInfo field : fields) depth = Math.max(depth, field.index() + 1);
-        FileHandle[] files = new FileHandle[depth];
+        FileHandle[] coordFiles = new FileHandle[depth];
+        FileHandle[] directionFiles = new FileHandle[depth];
         for (PatternFlowInfo field : fields) {
             FileHandle coord = dir.child(field.coordFile());
             checkFile(coord, "flow coordinates " + field.index());
-            files[field.index()] = coord;
-        }
-        FileHandle first = null;
-        for (FileHandle file : files) {
-            if (file != null) { first = file; break; }
-        }
-        Pixmap[] pixmaps = new Pixmap[depth];
-        try {
-            int width = -1;
-            int height = -1;
-            for (int i = 0; i < depth; i++) {
-                Pixmap pixmap = new Pixmap(files[i] != null ? files[i] : first);
-                if (width < 0) {
-                    width = pixmap.getWidth();
-                    height = pixmap.getHeight();
-                } else if (pixmap.getWidth() != width || pixmap.getHeight() != height) {
-                    Pixmap scaled = new Pixmap(width, height, Pixmap.Format.RGBA8888);
-                    scaled.setBlending(Pixmap.Blending.None);
-                    scaled.drawPixmap(pixmap, 0, 0, pixmap.getWidth(), pixmap.getHeight(),
-                        0, 0, width, height);
-                    pixmap.dispose();
-                    pixmap = scaled;
-                }
-                pixmaps[i] = pixmap;
+            coordFiles[field.index()] = coord;
+            String directionName = field.file();
+            if (directionName != null && !directionName.isBlank()) {
+                // A declared direction map must exist: silently dropping it would rotate no
+                // motif and make the game look different from the editor without any error.
+                FileHandle direction = dir.child(directionName);
+                checkFile(direction, "flow directions " + field.index());
+                directionFiles[field.index()] = direction;
             }
-            return new TextureArray(new PixmapArrayData(pixmaps));
+        }
+        int width = -1;
+        int height = -1;
+        for (FileHandle file : coordFiles) {
+            if (file == null) continue;
+            Pixmap probe = new Pixmap(file);
+            width = probe.getWidth();
+            height = probe.getHeight();
+            probe.dispose();
+            break;
+        }
+        TextureArray coordinates = createFlowTextureArray(coordFiles, width, height, false);
+        TextureArray directions = null;
+        try {
+            coordinates.setFilter(TextureFilter.Linear, TextureFilter.Linear);
+            coordinates.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+            directions = createFlowTextureArray(directionFiles, width, height, true);
+            // A flow angle wraps from 255 back to 0. Linear filtering would blend the two texels
+            // on either side of that seam into an invented 180° band across the object.
+            directions.setFilter(TextureFilter.Nearest, TextureFilter.Nearest);
+            directions.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+            return new FlowArrays(coordinates, directions);
         } catch (RuntimeException e) {
-            for (Pixmap pixmap : pixmaps) disposeQuietly(pixmap);
+            // Neither array is published to the caller on failure, so free the uploaded one.
+            disposeQuietly(coordinates);
+            disposeQuietly(directions);
             throw e;
         }
+    }
+
+    /**
+     * Uploads one flow texture array, one slice per connected object.
+     *
+     * @param files           one file per slice; a {@code null} slot is filled with the first file
+     *                        (coordinates, like the pre-version-14 single field) or with a zero
+     *                        slice (a missing direction means "no rotation")
+     * @param zeroWhenMissing {@code true} fills {@code null} slots with zeros instead of a fallback
+     */
+    private static TextureArray createFlowTextureArray(FileHandle[] files, int width, int height,
+                                                       boolean zeroWhenMissing) {
+        FileHandle fallback = null;
+        if (!zeroWhenMissing) {
+            for (FileHandle file : files) {
+                if (file != null) {
+                    fallback = file;
+                    break;
+                }
+            }
+        }
+        Pixmap[] pixmaps = new Pixmap[files.length];
+        try {
+            for (int i = 0; i < files.length; i++) {
+                if (files[i] != null) {
+                    pixmaps[i] = loadPixmap(files[i], width, height);
+                } else if (zeroWhenMissing) {
+                    pixmaps[i] = zeroPixmap(width, height);
+                } else {
+                    pixmaps[i] = loadPixmap(fallback, width, height);
+                }
+            }
+            return new TextureArray(new PixmapArrayData(pixmaps));
+        } finally {
+            // The TextureArray constructor uploads every slice; the native pixmaps are not needed
+            // afterwards (and keeping them alive would leak one Pixmap per object and array).
+            for (Pixmap pixmap : pixmaps) disposeQuietly(pixmap);
+        }
+    }
+
+    /** Loads a pixmap and resamples it onto the flow grid when its size differs. */
+    private static Pixmap loadPixmap(FileHandle file, int width, int height) {
+        Pixmap pixmap = new Pixmap(file);
+        if (pixmap.getWidth() == width && pixmap.getHeight() == height) return pixmap;
+        Pixmap scaled = new Pixmap(width, height, Pixmap.Format.RGBA8888);
+        scaled.setBlending(Pixmap.Blending.None);
+        scaled.drawPixmap(pixmap, 0, 0, pixmap.getWidth(), pixmap.getHeight(),
+            0, 0, width, height);
+        pixmap.dispose();
+        return scaled;
+    }
+
+    /** Transparent black slice: angle 0, confidence 0 = keep the stamp on the world lattice. */
+    private static Pixmap zeroPixmap(int width, int height) {
+        Pixmap pixmap = new Pixmap(width, height, Pixmap.Format.RGBA8888);
+        pixmap.setBlending(Pixmap.Blending.None);
+        pixmap.setColor(0f, 0f, 0f, 0f);
+        pixmap.fill();
+        return pixmap;
     }
 
     /** Pattern-wide decode range of a version-14 export (all maps share it). */
@@ -354,6 +450,7 @@ public final class VatPatternAssets implements Disposable {
         shader.setUniformi(VatShaders.UNIFORM_PATTERN_ATLAS, 5);
         shader.setUniformi(VatShaders.UNIFORM_PATTERN_MASKS, 6);
         shader.setUniformi(VatShaders.UNIFORM_PATTERN_FLOW, 7);
+        shader.setUniformi(VatShaders.UNIFORM_PATTERN_FLOW_DIR, 8);
         shader.setUniformi(VatShaders.UNIFORM_PATTERN_PALETTE, 11);
         shader.setUniformf(VatShaders.UNIFORM_HAS_PATTERN_DATA, 1f);
         shader.setUniformf(VatShaders.UNIFORM_HAS_PATTERN_FLOW,
@@ -367,6 +464,7 @@ public final class VatPatternAssets implements Disposable {
         shader.setUniform4fv(VatShaders.UNIFORM_PATTERN_LATTICE, lattices, 0, MAX_LAYERS);
         shader.setUniform4fv(VatShaders.UNIFORM_PATTERN_OFFSET, offsets, 0, MAX_LAYERS);
         shader.setUniform4fv(VatShaders.UNIFORM_PATTERN_DETAIL, details, 0, MAX_LAYERS);
+        shader.setUniform4fv(VatShaders.UNIFORM_PATTERN_ADAPT, adapts, 0, MAX_LAYERS);
         shader.setUniform4fv(VatShaders.UNIFORM_PATTERN_BITS, bits, 0, MAX_LAYERS);
     }
 
@@ -378,9 +476,18 @@ public final class VatPatternAssets implements Disposable {
     public void bindTextures() {
         atlas.bind(5);
         masks.bind(6);
+        // One array slice per connected object; a fragment's a_patternFlow picks its own. A
+        // planar-only pattern has no flow fields, so the mask array keeps both units defined
+        // (the shader's skeleton branch is never taken then).
         if (flows != null) {
-            // One array slice per connected object; a fragment's a_patternFlow picks its own.
             flows.bind(7);
+        } else {
+            masks.bind(7);
+        }
+        if (flowDirections != null) {
+            flowDirections.bind(8);
+        } else {
+            masks.bind(8);
         }
         palette.bind(11);
     }
@@ -427,6 +534,9 @@ public final class VatPatternAssets implements Disposable {
             details[r + 2] = layer.planar() ? 1f : 0f;
             details[r + 3] = layer.flowIndex();
 
+            adapts[r] = layer.flowStretch();
+            adapts[r + 1] = layer.chevronAngle();
+
             bits[r] = layer.bit();
             bits[r + 1] = layer.blend().code();
             bits[r + 2] = layer.dominantIndex();
@@ -442,7 +552,7 @@ public final class VatPatternAssets implements Disposable {
     }
 
     /**
-     * Minimal {@link TextureArrayData} over in-memory coordinate maps. LibGDX's file-backed array
+     * Minimal {@link TextureArrayData} over in-memory flow maps. LibGDX's file-backed array
      * data cannot be used here because a pre-14 export may mix field sizes and needs resampling
      * first.
      */

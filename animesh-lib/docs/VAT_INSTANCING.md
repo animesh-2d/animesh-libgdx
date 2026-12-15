@@ -309,7 +309,7 @@ mask**; no pattern bones exist any more.
 | flow index | `VatMeshData.patternFlow()` — optional additive `a_patternFlow` VBO (one float per expanded vertex, `PAT4`); selects the object's flow slice |
 | layer selection | `a_instancePatternMask` — one `GL_UNSIGNED_INT` per instance (`glVertexAttribIPointer`, bit *n* = layer bit *n*) |
 | palette row | `a_instancePaletteRow` — one float per instance (divisor 1) into a 256-wide × N-row palette texture |
-| textures | `VatPatternAssets`: `patterns_atlas.png` (R/G indices, B blend, A coverage), `TextureArray` of masks, **one `TextureArray` of flow maps (one slice per connected object)**, 256×4 palette |
+| textures | `VatPatternAssets`: `patterns_atlas.png` (R/G indices, B blend, A coverage), `TextureArray` of masks, **one `TextureArray` of flow coordinates and one of flow directions** (one slice per connected object each; directions use a nearest filter), 256×4 palette |
 | metadata | `PatternSetInfo` (`PatternLayerInfo` + `PatternFlowInfo`), parsed from JSON v14 or the `.pattern.json` sidecar of a `.vat` |
 
 ```java
@@ -334,10 +334,19 @@ batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
   motifs can be packed tighter on one axis only. `scale` decouples the stamp size from the cell:
   values above `1` sample the motif at `local / scale`, so neighbouring stamps overlap and
   composite source-over inside the layer. `scale <= 1` evaluates a single cell (one atlas lookup);
-  larger stamps add the `3x3` neighbourhood, which is exact for the whole `0.25..3.0` range
-  (`PatternLayerInfo.MAX_SCALE`). Exports before v13 only carry `step`, which fills both axes.
+  larger stamps add the neighbour rings within `ceil(scale/2 - 0.5)` cells, which covers the whole
+  `0.10..10` range (`PatternLayerInfo.MAX_SCALE`: five rings / 11×11 cells at `10`). Exports before
+  v13 only carry `step`, which fills both axes.
   Legacy v12/v13 exports have no `PAT4` block, so `a_patternFlow` stays 0 and the shader samples the
   first flow map exactly like the old single-field contract.
+- **Stamp orientation comes from the direction array.** `pattern_flow_<i>.png` is no longer
+  tooling-only data: the runtime binds it as `u_patternFlowDir` (**nearest** filter, because the
+  angle wraps from 255 back to 0) and rotates every skeleton stamp with it. Base rotation `0°`
+  therefore shows the motifs parallel to the editor's flow arrows; the shader's frame correction
+  keeps that true when `flowStretch` (`0..1`, default `0`) blends the lattice from the rigid
+  island-local world UV toward the solved flow coordinates. `chevronAngle` (`0..45°`, default `0`)
+  tilts even lattice columns by `-angle` and odd columns by `+angle`; `0` keeps every stamp
+  strictly aligned with the flow.
 - All three pattern vertex streams are optional and independent of the model texture UV stream. An
   older `.vat` file loads unchanged; its legacy `PAT1` single-coverage block is skipped. A mesh with
   no UVs keeps the exact previous 40-byte vertex layout.
@@ -354,13 +363,15 @@ batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
 - Authoring, JSON field names (version 14) and the sidecar PNG contract: the editor repository's
   `export/README.md` and `PatternSurfaceLayout`.
 
-Guarded by `PatternSetInfoTest` (v14 per-object detection, sparse flow indices),
-`MeshExportPatternTest`, `MeshExportMotifTest` (motif objects are
+Guarded by `PatternSetInfoTest` (v14 per-object detection, sparse flow indices, shape-control
+parsing/clamping), `MeshExportPatternTest`, `MeshExportMotifTest` (motif objects are
 neither drawn nor included in the bounds; skin/colour tables compacted), `MeshExportMotifTest`'s VAT
 counterpart `VatMotifExclusionTest` (pose and skin bakes), `VatMeshDataPatternTest` (defensive copy,
 length/NaN handling, local planar channel, flow-index validation), `VatFilePatternTest`
-(PAT2/PAT3/PAT4 round trip + legacy PAT1 skip), `VatShadersTest` and the GL test `VatPatternGlTest`
-(real shader, mask bit, palette row, atlas paint).
+(PAT2/PAT3/PAT4 round trip + legacy PAT1 skip), `VatShadersTest` (direction-array rotation,
+flowStretch/chevron, scale-10 kernel) and the GL tests `VatPatternGlTest`
+(real shader, mask bit, palette row, atlas paint, direction-map load) and
+`VatDiagnosticPatternGlTest` (procedural mask only).
 
 
 ## 4. Vertex shader (`VatShaders`)

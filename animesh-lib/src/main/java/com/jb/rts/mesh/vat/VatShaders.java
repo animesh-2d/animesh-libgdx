@@ -44,7 +44,9 @@ import java.util.regex.Pattern;
  *       {@code a_color} attribute is used, exactly as before.</li>
  *   <li>Forwards the optional version-12 {@code a_patternUv} and the <b>flat</b> 32-bit
  *       {@code a_instancePatternMask} to the fragment stage. The layer loop then samples the
- *       mask array, flow map and palette-index atlas; see {@link VatPatternAssets}.</li>
+ *       mask array, the flow coordinate <b>and direction</b> arrays and the palette-index
+ *       atlas; the direction array rotates every skeleton stamp so base rotation {@code 0°}
+ *       stays parallel to the flow arrows. See {@link VatPatternAssets}.</li>
  * </ol>
  *
  * <p>The z coordinate is <b>not</b> skinned: the mesheditor uses it purely for draw-order
@@ -166,6 +168,12 @@ public final class VatShaders {
     public static final String UNIFORM_PATTERN_MASKS = "u_patternMasks";
     /** One flow-coordinate array slice per connected object, texture unit 7. */
     public static final String UNIFORM_PATTERN_FLOW = "u_patternFlow";
+    /**
+     * One flow-<b>direction</b> array slice per connected object (angle R, confidence G),
+     * texture unit 8. The stamps rotate with it, so base rotation {@code 0°} stays parallel to
+     * the flow arrows; sample it with a nearest filter (the angle wraps from 255 to 0).
+     */
+    public static final String UNIFORM_PATTERN_FLOW_DIR = "u_patternFlowDir";
     /** 256-wide palette texture with one row per palette variant, texture unit 11. */
     public static final String UNIFORM_PATTERN_PALETTE = "u_patternPalette";
     /** Maximum layers the fragment shader can draw (the instance mask still has 32 bits). */
@@ -181,6 +189,8 @@ public final class VatShaders {
     public static final String UNIFORM_PATTERN_OFFSET = "u_patternOffset";
     /** Per-layer detail: {@code (jitterAngle, opacity, planar, flowIndex)}. */
     public static final String UNIFORM_PATTERN_DETAIL = "u_patternDetail";
+    /** Per-layer shape controls: {@code (flowStretch 0..1, chevronAngle 0..45°, -, -)}. */
+    public static final String UNIFORM_PATTERN_ADAPT = "u_patternAdapt";
     /** Per-layer flags: {@code (bit, blendCode, dominantIndex, averageCoverage)}. */
     public static final String UNIFORM_PATTERN_BITS = "u_patternBits";
 
@@ -346,6 +356,9 @@ public final class VatShaders {
             .replace("__PATTERN_FLOW_UNIFORM__",
                 samplerArray(esProfile, UNIFORM_PATTERN_FLOW,
                     "baked flow coordinates, one array slice per object"))
+            .replace("__PATTERN_FLOW_DIR_UNIFORM__",
+                samplerArray(esProfile, UNIFORM_PATTERN_FLOW_DIR,
+                    "flow directions (angle R, confidence G), one array slice per object"))
             .replace("__PATTERN_PALETTE_UNIFORM__",
                 sampler(esProfile, UNIFORM_PATTERN_PALETTE, "256-wide pattern palette")));
     }

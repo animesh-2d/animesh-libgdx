@@ -80,6 +80,8 @@ class VatShadersTest {
                 label + ": the flow-coordinate texture array is missing");
             assertTrue(fragment.contains("sampler2DArray " + VatShaders.UNIFORM_PATTERN_FLOW),
                 label + ": the per-object flow must be a texture array (v14)");
+            assertTrue(fragment.contains("sampler2DArray " + VatShaders.UNIFORM_PATTERN_FLOW_DIR),
+                label + ": the per-object flow direction array is missing");
             assertTrue(fragment.contains("flat in float v_patternFlow;"),
                 label + ": the fragment stage needs the per-object flow index");
             assertTrue(fragment.contains(VatShaders.UNIFORM_HAS_PATTERN_FLOW),
@@ -98,6 +100,18 @@ class VatShadersTest {
                 label + ": the uniform arrays must match MAX_PATTERN_LAYERS");
             assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_OFFSET),
                 label + ": the planar/skeleton offset uniform is missing");
+            assertTrue(fragment.contains("u_patternAdapt[16]"),
+                label + ": the shape-control uniform array must match MAX_PATTERN_LAYERS");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_PATTERN_ADAPT),
+                label + ": the flowStretch/chevron uniform is missing");
+            assertTrue(fragment.contains("patternFlowRotation("),
+                label + ": skeleton stamps must rotate with the exported flow directions");
+            assertTrue(fragment.contains("fu = mix(worldUv.x"),
+                label + ": flowStretch must blend toward the solved flow coordinates");
+            assertTrue(fragment.contains("alternating * chevronAngle"),
+                label + ": chevronAngle must alternate per lattice column");
+            assertTrue(fragment.contains("texture(" + VatShaders.UNIFORM_PATTERN_FLOW_DIR),
+                label + ": the flow direction array must be sampled");
             assertTrue(fragment.contains("textureLod(" + VatShaders.UNIFORM_PATTERN_ATLAS),
                 label + ": the atlas must be sampled at LOD 0");
             assertTrue(fragment.contains("1u << bit"),
@@ -146,8 +160,10 @@ class VatShadersTest {
             "the angles moved into the free slots of u_patternOffset");
         assertTrue(fragment.contains("float stepU = max(lattice.x, 1e-4)"));
         assertTrue(fragment.contains("float stepV = max(lattice.y, 1e-4)"));
-        assertTrue(fragment.contains("float scale = clamp(lattice.w, 0.05, 3.0)"),
-            "the 3x3 kernel is only exact up to PatternLayerInfo.MAX_SCALE");
+        assertTrue(fragment.contains("float scale = clamp(lattice.w, 0.05, 10.0)"),
+            "the overlap kernel must cover the editor's 0.10..10 scale range");
+        assertTrue(fragment.contains("int reach = int(ceil(scale * 0.5 - 0.5))"),
+            "the neighbour reach must follow the scale (five rings at 10)");
         assertTrue(fragment.contains("if (scale > 1.0)"),
             "scale <= 1 must stay on the single-atlas-lookup fast path");
         assertTrue(fragment.contains("stamp.rgb + accum.rgb"),
@@ -374,6 +390,9 @@ class VatShadersTest {
             assertTrue(count(fragment, "sampler2DArray " + VatShaders.UNIFORM_PATTERN_FLOW
                     + ";") == 1,
                 label + ": the per-object flow array must be declared once");
+            assertTrue(count(fragment, "sampler2DArray " + VatShaders.UNIFORM_PATTERN_FLOW_DIR
+                    + ";") == 1,
+                label + ": the per-object flow direction array must be declared once");
             assertTrue(count(fragment, "sampler2DArray " + VatShaders.UNIFORM_PATTERN_MASKS
                     + ";") == 1,
                 label + ": the mask texture array must be declared once");

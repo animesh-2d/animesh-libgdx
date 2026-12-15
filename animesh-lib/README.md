@@ -4,7 +4,7 @@ The Animesh **playback library**: load a 2D mesh export, bake an animation once,
 of animated copies with a single instanced draw call.
 
 * Published as `com.jb.rts:animesh-lib:<version>` (`animeshVersion` in the root
-  `gradle.properties`, currently **1.0**).
+  `gradle.properties`, currently **0.2**).
 * Depends on **libGDX core** (`api com.badlogicgames.gdx:gdx`), which consumers therefore inherit
   automatically. No natives, no JSON library, no UI toolkit, no assets.
 * **Bundles [gdx-ai](https://github.com/libgdx/gdx-ai) 1.8.2** (`implementation`, pure Java, no
@@ -66,7 +66,8 @@ batch.setDebugPattern(VatShaders.PATTERN_OWNED);   // 0 = off, 1 = neutral, 2 = 
 A painted mesh carries the dedicated per-vertex **pattern UV** stream (`a_patternUv`), the optional
 **island-local planar** stream (`a_patternLocalUv`), the version-14 **per-object flow index**
 (`a_patternFlow`) plus the layer metadata. The runtime loads the palette-index atlas, one coverage
-mask per layer, a flow-coordinate **texture array** (one slice per connected object) and a 256-wide
+mask per layer, a flow-coordinate **texture array** and a flow-**direction** texture array (one
+slice per connected object each) and a 256-wide
 × 4-row palette texture into one shared, disposable `VatPatternAssets`; instances choose layers with
 a 32-bit mask and a palette row:
 
@@ -96,11 +97,18 @@ pattern.updatePalette(2, oilPalette);            // one 256-wide row
   remain addressable.
 * `a_instancePaletteRow` is one float per instance (divisor 1). The shader clamps it into the
   loaded palette rows and recolours the same index atlas per instance.
-* Each layer carries `stepU`/`stepV`/`scale`, atlas rectangle, opacity and blend mode plus the
-  **planar** flag and `offsetU`/`offsetV`. Skeleton layers sample the flow **texture array** slice
-  named by `a_patternFlow` (each connected object owns its own solved map); planar layers use
-  `patternLocalUv * worldSpan` (falling back to the packed UV for old exports), so badges stay rigid
-  and no longer inherit the island's packing origin.
+* Each layer carries `stepU`/`stepV`/`scale` (scale `0.10..10`, above `1` overlaps its neighbours),
+  atlas rectangle, opacity and blend mode plus the **planar** flag, `offsetU`/`offsetV`, the
+  version-14 shape controls `flowStretch` (`0..1`) and `chevronAngle` (`0..45°`). Skeleton layers
+  sample the flow **texture array** slice named by `a_patternFlow` (each connected object owns its
+  own solved map); planar layers use `patternLocalUv * worldSpan` (falling back to the packed UV for
+  old exports), so badges stay rigid and no longer inherit the island's packing origin.
+* Skeleton stamps also rotate with the exported **direction** array (`pattern_flow_<i>.png`, angle
+  R / confidence G, sampled with a nearest filter). Base rotation `0°` therefore stays parallel to
+  the flow arrows: `flowStretch = 0` leaves the lattice's world +U axis as the stamp frame, `1`
+  follows the solver's cross-flow axis, and a confidence-0 texel turns the flow rotation off (the
+  stamp stays on the lattice).
+  `chevronAngle` tilts even columns by `-angle` and odd ones by `+angle` (`0` = strictly aligned).
 * The atlas is sampled at LOD 0 with nearest filtering: its channels are palette indices
   (`R/G` = the two colours, `B` = blend, `A` = coverage), so mip-mapping would average unrelated
   colours. At distance the shader fades to `palette[dominantIndex] * averageCoverage`.
@@ -152,7 +160,7 @@ to the first.
 |--------|-----------------|
 | `VatInstancedMesh` (VBO, VAO, shader, bone/colour/step textures) | **you** — `dispose()` |
 | the model `Texture` passed to the constructor | **you** — one picture serves every batch of the export |
-| `VatPatternAssets` (atlas, masks, flows, palette) | **you** — `dispose()`; one instance serves every batch of the export |
+| `VatPatternAssets` (atlas, masks, flow coordinates + directions, palette) | **you** — `dispose()`; one instance serves every batch of the export |
 | `MeshExport`, `VatMeshData`, `VatAnimationData`, `PatternSetInfo` | nobody — plain Java data, garbage collected |
 
 Never create these objects inside `render()`: bake and upload once, then only call
