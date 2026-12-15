@@ -29,6 +29,7 @@ import java.io.File;
 import java.nio.ByteBuffer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * End-to-end guard for the version-12 pattern pipeline: {@code a_patternUv}, the texture array and
@@ -225,6 +226,170 @@ class VatPatternGlTest {
         if (!ImageIO.write(image, "png", file)) {
             throw new IllegalStateException("PNG writer is unavailable");
         }
+    }
+
+    /**
+     * The coverage mask must limit the lattice: a layer paints only where the mask is painted.
+     * The earlier tests all used a fully white mask, so a regression that bound the wrong texture
+     * (or sampled no coverage at all) still made every motif appear over the whole mesh.
+     */
+    @Test
+    void patternMaskRestrictsWhereTheLatticePaints(@TempDir File dir) throws Exception {
+        assertHalfPaintedLayer(dir, false);
+    }
+
+    /**
+     * Same check with the <b>8-bit grayscale</b> PNG the mesheditor writes. libGDX decodes
+     * grayscale into an alpha-only pixmap (RGB = 255), so an unnormalised upload made the shader's
+     * {@code .r} coverage sample 1 everywhere and painted the whole mesh - the reported bug.
+     */
+    @Test
+    void grayscaleMaskRestrictsWhereTheLatticePaints(@TempDir File dir) throws Exception {
+        assertHalfPaintedLayer(dir, true);
+    }
+
+    /** Builds a half-painted mask and asserts that the motif appears on that half only. */
+    private static void assertHalfPaintedLayer(File dir, boolean grayscale) throws Exception {
+        writePng(new File(dir, "patterns_atlas.png"), (x, y) -> 0xFF000100);
+        // Left half painted, right half unpainted: the runtime must show the motif only on the left.
+        if (grayscale) {
+            writeGrayPng(new File(dir, "pattern_mask_0.png"), 2, (x, y) -> x == 0 ? 255 : 0);
+        } else {
+            writePng(new File(dir, "pattern_mask_0.png"),
+                (x, y) -> x == 0 ? 0xFFFFFFFF : 0xFF000000);
+        }
+        writePng(new File(dir, "pattern_flow_0.png"), (x, y) -> 0xFF000000);
+        writePng(new File(dir, "pattern_flow_coord_0.png"), (x, y) -> 0xFF000000);
+
+        ColorPalette palette = new ColorPalette();
+        palette.addColor("red", 1f, 0f, 0f, 1f);
+        palette.addColor("blue", 0f, 0f, 1f, 1f);
+
+        // Planar layer with a one-unit step: the UV square is exactly one lattice cell.
+        PatternLayerInfo layer = new PatternLayerInfo(0, "mask", "pattern_mask_0.png",
+            0, 1f, true, 0f, 0f, 0f, 0f, 0f, 0f, 1f, PatternBlend.NORMAL,
+            0f, 0f, 1f, 1f, 0, 1f);
+        PatternFlowInfo flow = new PatternFlowInfo(0, 2, 2, "pattern_flow_0.png",
+            "pattern_flow_coord_0.png", 0f, 1f, 0f, 1f);
+        PatternSetInfo info = new PatternSetInfo(16, 1f, 2, "patterns_atlas.png",
+            new PatternLayerInfo[]{layer}, new PatternFlowInfo[]{flow});
+
+        MaskResult result = new MaskResult();
+        Lwjgl3ApplicationConfiguration config = new Lwjgl3ApplicationConfiguration();
+        config.setTitle("VAT pattern mask test");
+        config.setWindowedMode(VIEWPORT, VIEWPORT);
+        config.setInitialVisible(false);
+        config.setOpenGLEmulation(GLEmulation.GL30, 3, 3);
+        config.useVsync(false);
+        config.setForegroundFPS(0);
+
+        new Lwjgl3Application(new ApplicationAdapter() {
+            @Override
+            public void create() {
+                try {
+                    measureMask(result, dir, info, palette);
+                } catch (Throwable t) {
+                    result.failure = t;
+                } finally {
+                    Gdx.app.exit();
+                }
+            }
+        }, config);
+
+        if (result.failure != null) throw new AssertionError("GL run failed", result.failure);
+        assertEquals(GL20.GL_NO_ERROR, result.glError, "pattern assets must leave no GL error");
+        assertNear(0xFF, 0x00, 0x00, result.painted, "the painted mask half must show the motif");
+        assertNear(0x66, 0x33, 0xCC, result.unpainted,
+            "the unpainted mask half must keep the base colour (no motif)");
+    }
+
+    /** Writes an 8-bit grayscale PNG the way the mesheditor does (coverage in the gray value). */
+    private static void writeGrayPng(File file, int size, GrayPixel pixel) throws Exception {
+        BufferedImage image = new BufferedImage(size, size, BufferedImage.TYPE_BYTE_GRAY);
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                image.getRaster().setSample(x, y, 0, pixel.gray(x, y));
+            }
+        }
+        if (!ImageIO.write(image, "png", file)) {
+            throw new IllegalStateException("PNG writer is unavailable");
+        }
+    }
+
+    /** Gray value of a synthetic mask texel. */
+    private interface GrayPixel {
+        int gray(int x, int y);
+    }
+
+    private static void measureMask(MaskResult result, File dir, PatternSetInfo info,
+                                    ColorPalette palette) {
+        VatPatternAssets assets = VatPatternAssets.load(info, new FileHandle(dir), palette);
+        VatInstancedMesh batch = new VatInstancedMesh(uvSpanQuadMesh(), identityAnimation(), 1);
+        try {
+            while (Gdx.gl.glGetError() != GL20.GL_NO_ERROR) { /* drain */ }
+            int width = Gdx.graphics.getBackBufferWidth();
+            int height = Gdx.graphics.getBackBufferHeight();
+            Gdx.gl.glViewport(0, 0, width, height);
+            Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+            Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+            batch.setPatternAssets(assets);
+            batch.setDefaultPatternMask(1);
+            batch.begin();
+            batch.add(0f, 0f, 0f);
+            batch.render(IDENTITY);
+            result.glError = Gdx.gl.glGetError();
+            result.painted = readPixel(width / 4, height / 2);
+            result.unpainted = readPixel(width * 3 / 4, height / 2);
+        } finally {
+            batch.dispose();
+            assets.dispose();
+        }
+    }
+
+    private static void assertNear(int r, int g, int b, int texel, String message) {
+        int dr = Math.abs(((texel >>> 24) & 0xFF) - r);
+        int dg = Math.abs(((texel >>> 16) & 0xFF) - g);
+        int db = Math.abs(((texel >>> 8) & 0xFF) - b);
+        assertTrue(dr <= 3 && dg <= 3 && db <= 3, message + " (off by " + dr + "/" + dg + "/" + db
+            + ", texel 0x" + Integer.toHexString(texel) + ")");
+    }
+
+    /** Two triangles in NDC whose pattern UVs span the whole 0..1 square. */
+    private static VatMeshData uvSpanQuadMesh() {
+        float[] positions = {
+            -1f, -1f, 0f,  1f, -1f, 0f,  1f, 1f, 0f,
+            -1f, -1f, 0f,  1f,  1f, 0f, -1f, 1f, 0f
+        };
+        float[] colors = new float[positions.length / 3 * 4];
+        for (int i = 0; i < colors.length; i += 4) {
+            colors[i] = 0.4f;
+            colors[i + 1] = 0.2f;
+            colors[i + 2] = 0.8f;
+            colors[i + 3] = 1f;
+        }
+        int[] ids = new int[6 * VatFormat.INFLUENCES];
+        float[] weights = new float[6 * VatFormat.INFLUENCES];
+        for (int i = 0; i < 6; i++) weights[i * VatFormat.INFLUENCES] = 1f;
+        float[] patternUvs = {0f, 0f, 1f, 0f, 1f, 1f, 0f, 0f, 1f, 1f, 0f, 1f};
+        float[] patternLocalUvs = {0f, 0f, 1f, 0f, 1f, 1f, 0f, 0f, 1f, 1f, 0f, 1f};
+        return new VatMeshData(positions, colors, ids, weights, null,
+            new String[]{"bone"}, null, null, null, patternUvs, patternLocalUvs);
+    }
+
+    /** Reads one pixel as RGBA8888 packed into an int (R in bits 24..31). */
+    private static int readPixel(int x, int y) {
+        ByteBuffer pixel = BufferUtils.newByteBuffer(4);
+        Gdx.gl.glReadPixels(x, y, 1, 1, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, pixel);
+        return ((pixel.get(0) & 0xFF) << 24) | ((pixel.get(1) & 0xFF) << 16)
+            | ((pixel.get(2) & 0xFF) << 8) | (pixel.get(3) & 0xFF);
+    }
+
+    /** What the GL thread measured for the half-painted mask. */
+    private static final class MaskResult {
+        int glError;
+        int painted;
+        int unpainted;
+        Throwable failure;
     }
 
     private static final class Result {

@@ -180,6 +180,8 @@ vec4 patternLayer(int layer) {
     uint bit = uint(flags.x + 0.5);
     if ((v_instancePatternMask & (1u << bit)) == 0u) return vec4(0.0);
 
+    // Coverage lives in R: VatPatternAssets normalises every mask on load, because the editor's
+    // 8-bit grayscale PNGs decode into the alpha channel in libGDX (RGB would read 255).
     float coverage = texture(u_patternMasks, vec3(v_patternUv, float(layer))).r;
     if (coverage <= 0.003) return vec4(0.0);
 

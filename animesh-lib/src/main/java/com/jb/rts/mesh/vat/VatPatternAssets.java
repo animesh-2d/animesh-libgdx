@@ -19,6 +19,8 @@ import com.jb.rts.mesh.pattern.PatternFlowInfo;
 import com.jb.rts.mesh.pattern.PatternLayerInfo;
 import com.jb.rts.mesh.pattern.PatternSetInfo;
 
+import java.nio.ByteBuffer;
+
 /**
  * GPU resources of a surface pattern: the palette-index atlas, one coverage mask per layer, a flow
  * coordinate <b>texture array</b> and a flow <b>direction</b> texture array (both with one slice
@@ -42,7 +44,12 @@ import com.jb.rts.mesh.pattern.PatternSetInfo;
  * indices, so mip-mapping would average two unrelated colours. Coverage masks and flow-coordinate
  * maps use linear filtering (continuous fields); the flow <b>direction</b> map uses nearest
  * filtering because the angle wraps from 255 back to 0 (linear filtering would invent a 180° band
- * at that seam). The palette uses nearest so rows never blend.
+ * at that seam). The palette uses nearest so rows never blend.</p>
+ *
+ * <p>Coverage masks are normalised into the <b>red</b> channel on load: the mesheditor writes them
+ * as 8-bit grayscale PNGs, which libGDX decodes as an alpha-only pixmap (RGB = 255). Sampling
+ * {@code .r} therefore works for those and for RGBA masks alike - see
+ * {@link #loadMasks(FileHandle[])}.</p>
  */
 public final class VatPatternAssets implements Disposable {
 
@@ -231,7 +238,7 @@ public final class VatPatternAssets implements Disposable {
                 maskFiles[i] = exportDir.child(layers[i].maskFile());
                 checkFile(maskFiles[i], "mask for layer bit " + layers[i].bit());
             }
-            masks = new TextureArray(maskFiles);
+            masks = loadMasks(maskFiles);
             masks.setFilter(TextureFilter.Linear, TextureFilter.Linear);
             masks.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
 
@@ -266,6 +273,141 @@ public final class VatPatternAssets implements Disposable {
 
     /** Both per-object flow texture arrays a version-14 pattern needs. */
     private record FlowArrays(TextureArray coordinates, TextureArray directions) {}
+
+    /**
+     * Loads the per-layer coverage masks into one texture array with the <b>coverage in the red
+     * channel</b>.
+     *
+     * <p>The mesheditor writes masks as <b>8-bit grayscale</b> PNGs (color type 0). libGDX's PNG
+     * reader decodes those into an alpha-only {@link Pixmap}: RGB reads 255 and the gray value
+     * lands in A. Uploaded as-is, the shader's {@code .r} sample would be 1 for every texel and the
+     * pattern would cover the whole mesh instead of the painted islands - which is exactly the bug
+     * this normalisation fixes. Any other color model (RGBA masks written by hand, palette or
+     * gray+alpha PNGs) keeps its coverage in R and is copied as-is.</p>
+     *
+     * @param maskFiles one PNG per drawn layer, in layer order (= array slice index)
+     * @return the mask array; equal dimensions are required by OpenGL and checked here
+     * @throws IllegalStateException when the masks differ in size
+     */
+    private static TextureArray loadMasks(FileHandle[] maskFiles) {
+        Pixmap[] coverage = new Pixmap[maskFiles.length];
+        int width = -1;
+        int height = -1;
+        try {
+            for (int i = 0; i < maskFiles.length; i++) {
+                Pixmap decoded = new Pixmap(maskFiles[i]);
+                try {
+                    if (width < 0) {
+                        width = decoded.getWidth();
+                        height = decoded.getHeight();
+                    } else if (decoded.getWidth() != width || decoded.getHeight() != height) {
+                        throw new IllegalStateException("mask '" + maskFiles[i].name() + "' is "
+                            + decoded.getWidth() + "x" + decoded.getHeight()
+                            + " but the first mask is " + width + "x" + height
+                            + " (a texture array needs equal sizes)");
+                    }
+                    coverage[i] = toCoveragePixmap(decoded);
+                } finally {
+                    decoded.dispose();
+                }
+            }
+            return new TextureArray(new CoverageArrayData(coverage, width, height));
+        } finally {
+            // The array consumed the bytes above; the pixmaps are no longer needed.
+            for (Pixmap pixmap : coverage) disposeQuietly(pixmap);
+        }
+    }
+
+    /**
+     * Rewrites one decoded mask so the coverage sits in R (G/B = 0, A = 255). Alpha-only pixmaps -
+     * what grayscale PNGs decode to - contribute their A channel, everything else its R channel.
+     */
+    private static Pixmap toCoveragePixmap(Pixmap source) {
+        Pixmap converted = null;
+        int stride = coverageStride(source.getFormat());
+        if (stride == 0) {
+            // Packed 16-bit formats are not a PNG color model; convert them instead of guessing.
+            converted = new Pixmap(source.getWidth(), source.getHeight(), Pixmap.Format.RGBA8888);
+            converted.setBlending(Pixmap.Blending.None);
+            converted.drawPixmap(source, 0, 0);
+            source = converted;
+            stride = 4;
+        }
+        Pixmap rgba = null;
+        try {
+            boolean alphaOnly = source.getFormat() == Pixmap.Format.Alpha;
+            ByteBuffer bytes = source.getPixels();
+            rgba = new Pixmap(source.getWidth(), source.getHeight(), Pixmap.Format.RGBA8888);
+            ByteBuffer target = rgba.getPixels();
+            int texels = source.getWidth() * source.getHeight();
+            for (int i = 0; i < texels; i++) {
+                int coverage = alphaOnly ? bytes.get(i) & 0xFF : bytes.get(i * stride) & 0xFF;
+                target.put(i * 4, (byte) coverage);
+                target.put(i * 4 + 1, (byte) 0);
+                target.put(i * 4 + 2, (byte) 0);
+                target.put(i * 4 + 3, (byte) 0xFF);
+            }
+            return rgba;
+        } catch (RuntimeException e) {
+            if (rgba != null) rgba.dispose();
+            throw e;
+        } finally {
+            if (converted != null) converted.dispose();
+        }
+    }
+
+    /**
+     * Bytes per texel of a decoded mask, used to walk {@link Pixmap#getPixels()}: the coverage of
+     * every format PNG decoding can produce is byte 0. {@code 0} marks the packed 16-bit formats,
+     * which {@link #toCoveragePixmap(Pixmap)} converts instead.
+     */
+    private static int coverageStride(Pixmap.Format format) {
+        switch (format) {
+            case Alpha:
+            case Intensity:
+                return 1;
+            case LuminanceAlpha:
+                return 2;
+            case RGB888:
+                return 3;
+            case RGB565:
+            case RGBA4444:
+                return 0;
+            case RGBA8888:
+            default:
+                return 4;
+        }
+    }
+
+    /** Uploads the normalised coverage pixmaps as one 2D texture array, slice by slice. */
+    private static final class CoverageArrayData implements TextureArrayData {
+        private final Pixmap[] pixmaps;
+        private final int width;
+        private final int height;
+
+        CoverageArrayData(Pixmap[] pixmaps, int width, int height) {
+            this.pixmaps = pixmaps;
+            this.width = width;
+            this.height = height;
+        }
+
+        @Override public boolean isPrepared() { return true; }
+        @Override public void prepare() { }
+        @Override public boolean isManaged() { return false; }
+        @Override public int getWidth() { return width; }
+        @Override public int getHeight() { return height; }
+        @Override public int getDepth() { return pixmaps.length; }
+        @Override public int getInternalFormat() { return GL20.GL_RGBA; }
+        @Override public int getGLType() { return GL20.GL_UNSIGNED_BYTE; }
+
+        @Override
+        public void consumeTextureArrayData() {
+            for (int i = 0; i < pixmaps.length; i++) {
+                Gdx.gl30.glTexSubImage3D(GL30.GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, width, height, 1,
+                    GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, pixmaps[i].getPixels());
+            }
+        }
+    }
 
     /**
      * Loads the two per-object flow texture arrays: the baked <b>coordinates</b> the lattice

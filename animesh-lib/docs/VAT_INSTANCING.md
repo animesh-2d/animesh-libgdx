@@ -309,7 +309,7 @@ mask**; no pattern bones exist any more.
 | flow index | `VatMeshData.patternFlow()` — optional additive `a_patternFlow` VBO (one float per expanded vertex, `PAT4`); selects the object's flow slice |
 | layer selection | `a_instancePatternMask` — one `GL_UNSIGNED_INT` per instance (`glVertexAttribIPointer`, bit *n* = layer bit *n*) |
 | palette row | `a_instancePaletteRow` — one float per instance (divisor 1) into a 256-wide × N-row palette texture |
-| textures | `VatPatternAssets`: `patterns_atlas.png` (R/G indices, B blend, A coverage), `TextureArray` of masks, **one `TextureArray` of flow coordinates and one of flow directions** (one slice per connected object each; directions use a nearest filter), 256×4 palette |
+| textures | `VatPatternAssets`: `patterns_atlas.png` (R/G indices, B blend, A coverage), `TextureArray` of masks (coverage in **R**, normalised on load), **one `TextureArray` of flow coordinates and one of flow directions** (one slice per connected object each; directions use a nearest filter), 256×4 palette |
 | metadata | `PatternSetInfo` (`PatternLayerInfo` + `PatternFlowInfo`), parsed from JSON v14 or the `.pattern.json` sidecar of a `.vat` |
 
 ```java
@@ -324,6 +324,12 @@ batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
   chain would average unrelated colours. Coverage masks and 16-bit flow maps use linear filtering
   (continuous fields). Once the screen-space footprint exceeds a few atlas texels, the shader
   fades to `palette[dominantIndex] * averageCoverage` instead of aliasing.
+- **Masks are normalised to the red channel.** The editor writes each coverage mask as an 8-bit
+  **grayscale** PNG (color type 0); libGDX decodes those into an *alpha-only* pixmap (RGB reads
+  255, the coverage lands in A). Uploaded as-is, the shader's `texture(u_patternMasks, …).r`
+  sample would be `1` on every texel and the motif would cover the whole mesh instead of the
+  painted islands. `VatPatternAssets` therefore rewrites every mask with the coverage in **R**
+  (G/B `0`, A `255`) before uploading the array, so `.r` is correct for grayscale *and* RGBA masks.
 - A **planar** layer uses `patternLocalUv * worldSpan + offset`; a skeleton layer samples the flow
   **texture array** slice named by `a_patternFlow` (`pattern_flow_coord_<i>.png`) and decodes it with
   the pattern-wide `coordRange`, then applies `offsetU`/`offsetV`. Every connected object owns its
@@ -370,7 +376,8 @@ counterpart `VatMotifExclusionTest` (pose and skin bakes), `VatMeshDataPatternTe
 length/NaN handling, local planar channel, flow-index validation), `VatFilePatternTest`
 (PAT2/PAT3/PAT4 round trip + legacy PAT1 skip), `VatShadersTest` (direction-array rotation,
 flowStretch/chevron, scale-10 kernel) and the GL tests `VatPatternGlTest`
-(real shader, mask bit, palette row, atlas paint, direction-map load) and
+(real shader, mask bit, palette row, atlas paint, direction-map load, and that a **half-painted
+mask restricts the lattice** for both an RGBA mask and the editor's 8-bit grayscale PNG) and
 `VatDiagnosticPatternGlTest` (procedural mask only).
 
 

@@ -95,6 +95,10 @@ pattern.updatePalette(2, oilPalette);            // one 256-wide row
   *n* enables the layer whose stable `bit` is *n*. The fragment shader draws at most 16 layers
   (`VatShaders.MAX_PATTERN_LAYERS`); loading more is an explicit error, while all 32 mask bits
   remain addressable.
+* A layer only paints where its **coverage mask** is painted. The editor writes masks as 8-bit
+  grayscale PNGs, which libGDX decodes into an alpha-only pixmap (RGB reads 255), so
+  `VatPatternAssets` rewrites every mask with the coverage in **R** before uploading the array —
+  without that, `.r` is `1` everywhere and the motif covers the whole mesh.
 * `a_instancePaletteRow` is one float per instance (divisor 1). The shader clamps it into the
   loaded palette rows and recolours the same index atlas per instance.
 * Each layer carries `stepU`/`stepV`/`scale` (scale `0.10..10`, above `1` overlaps its neighbours),
