@@ -107,8 +107,9 @@ pattern.updatePalette(2, oilPalette);            // one 256-wide row
   sample the flow **texture array** slice named by `a_patternFlow` (each connected object owns its
   own solved map); planar layers use `patternLocalUv * worldSpan` (falling back to the packed UV for
   old exports), so badges stay rigid and no longer inherit the island's packing origin.
-* Skeleton stamps also rotate with the exported **direction** array (`pattern_flow_<i>.png`, angle
-  R / confidence G, sampled with a nearest filter). Base rotation `0°` therefore stays parallel to
+* Skeleton stamps also rotate with the exported **direction** array (cell of `pattern_flow.png` or a
+  version-14 `pattern_flow_<i>.png`, angle R / confidence G, sampled with a nearest filter). Base
+  rotation `0°` therefore stays parallel to
   the flow arrows: `flowStretch = 0` leaves the lattice's world +U axis as the stamp frame, `1`
   follows the solver's cross-flow axis, and a confidence-0 texel turns the flow rotation off (the
   stamp stays on the lattice).
@@ -124,9 +125,10 @@ pattern.updatePalette(2, oilPalette);            // one 256-wide row
   mesh bounds/hitboxes keep the pattern-free silhouette
   (`MeshExport.excludedMotifTriangles` reports the count; skin and colour tables are compacted to
   match).
-* Authoring side and the exact JSON fields: the editor's `export/README.md` (JSON **version 14**:
+* Authoring side and the exact JSON fields: the editor's `export/README.md` (JSON **version 15**:
   `"patternUv"`, optional `"patternLocalUv"`, `"patternFlow"`, `"pattern"` with
-  `layers`/`flowFields`/`flowCount`/`flowSize`/`coordRange`, `patterns_atlas.png`, mask and flow maps).
+  `layers`/`flowFields`/`flowCount`/`flowSize`/`coordRange` plus the `flowAtlas`/`flowCoordAtlas`
+  grids, `patterns_atlas.png`, mask PNGs and `pattern_flow.png`/`pattern_flow_coord.png`).
 
 
 ### CPU pose blending (crossfading animations)

@@ -331,7 +331,8 @@ batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
   painted islands. `VatPatternAssets` therefore rewrites every mask with the coverage in **R**
   (G/B `0`, A `255`) before uploading the array, so `.r` is correct for grayscale *and* RGBA masks.
 - A **planar** layer uses `patternLocalUv * worldSpan + offset`; a skeleton layer samples the flow
-  **texture array** slice named by `a_patternFlow` (`pattern_flow_coord_<i>.png`) and decodes it with
+  **texture array** slice named by `a_patternFlow` (a cell of `pattern_flow_coord.png`, or the
+  version-14 `pattern_flow_coord_<i>.png`) and decodes it with
   the pattern-wide `coordRange`, then applies `offsetU`/`offsetV`. Every connected object owns its
   own field (its own map, solved per island), so a thin ear or spike follows its own direction
   instead of a neighbouring shape's. Both paths
@@ -345,9 +346,13 @@ batch.add(x, y, frame, 0b01, 2);               // per-instance subset + oil row
   v13 only carry `step`, which fills both axes.
   Legacy v12/v13 exports have no `PAT4` block, so `a_patternFlow` stays 0 and the shader samples the
   first flow map exactly like the old single-field contract.
-- **Stamp orientation comes from the direction array.** `pattern_flow_<i>.png` is no longer
+- **Stamp orientation comes from the direction array.** The direction map is no longer
   tooling-only data: the runtime binds it as `u_patternFlowDir` (**nearest** filter, because the
-  angle wraps from 255 back to 0) and rotates every skeleton stamp with it. Base rotation `0°`
+  angle wraps from 255 back to 0) and rotates every skeleton stamp with it. Version 15 packs the
+  maps of all objects into `pattern_flow.png` / `pattern_flow_coord.png` (one grid per type, cell
+  `i` = flow index `i`) and `VatPatternAssets` cuts the cells into the array slices on the CPU, so
+  the shader, the sampler units and both filters are identical to a version-14 per-field export
+  (which still loads). Base rotation `0°`
   therefore shows the motifs parallel to the editor's flow arrows; the shader's frame correction
   keeps that true when `flowStretch` (`0..1`, default `0`) blends the lattice from the rigid
   island-local world UV toward the solved flow coordinates. `chevronAngle` (`0..45°`, default `0`)

@@ -11,6 +11,7 @@ import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.utils.BufferUtils;
 import com.jb.rts.mesh.blend.ColorPalette;
 import com.jb.rts.mesh.pattern.PatternBlend;
+import com.jb.rts.mesh.pattern.PatternFlowAtlas;
 import com.jb.rts.mesh.pattern.PatternFlowInfo;
 import com.jb.rts.mesh.pattern.PatternLayerInfo;
 import com.jb.rts.mesh.pattern.PatternSetInfo;
@@ -303,6 +304,174 @@ class VatPatternGlTest {
             "the unpainted mask half must keep the base colour (no motif)");
     }
 
+    /**
+     * Version 15 packs each map type into one grid PNG; cutting a cell on the CPU has to be
+     * texel-exact, so a grid and the equivalent per-field PNGs must render the <b>same frame</b>.
+     * The two cells hold deliberately different directions and coordinates, so sampling the wrong
+     * cell (or the whole grid as one map) shows up immediately.
+     */
+    @Test
+    void flowGridSlicesMatchThePerFieldMaps(@TempDir File dir) throws Exception {
+        writePng(new File(dir, "patterns_atlas.png"), (x, y) -> 0xFF000100);
+        writePng(new File(dir, "pattern_mask_0.png"), (x, y) -> 0xFFFFFFFF);
+        int direction0 = 0xFF400000;   // angle 64 (~90Â°), confidence 64
+        int direction1 = 0xFFFFFF00;   // angle 0, confidence 255
+        int coord0 = coordTexel(0.25f, 0.75f);
+        int coord1 = coordTexel(0.75f, 0.25f);
+        // Version 14: one PNG per field.
+        writePng(new File(dir, "pattern_flow_0.png"), (x, y) -> direction0);
+        writePng(new File(dir, "pattern_flow_1.png"), (x, y) -> direction1);
+        writePng(new File(dir, "pattern_flow_coord_0.png"), (x, y) -> coord0);
+        writePng(new File(dir, "pattern_flow_coord_1.png"), (x, y) -> coord1);
+        // Version 15: one 2x1 grid per map type, cell 0 = field 0, cell 1 = field 1.
+        writeCellGrid(new File(dir, "pattern_flow.png"), direction0, direction1);
+        writeCellGrid(new File(dir, "pattern_flow_coord.png"), coord0, coord1);
+
+        ColorPalette palette = new ColorPalette();
+        palette.addColor("red", 1f, 0f, 0f, 1f);
+        palette.addColor("blue", 0f, 0f, 1f, 1f);
+
+        // flowStretch = 1 takes the lattice from the baked coordinates, so the coordinate cell
+        // matters; base angle 0 turns the stamp with the direction map.
+        PatternLayerInfo layer = new PatternLayerInfo(0, "flow", "pattern_mask_0.png",
+            0, 1f, 1f, 1f, false, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0.9f,
+            PatternBlend.NORMAL, 0f, 0f, 1f, 1f, 0, 1f);
+        PatternFlowInfo field0 = new PatternFlowInfo(0, 2, 2, "pattern_flow_0.png",
+            "pattern_flow_coord_0.png", 0f, 1f, 0f, 1f);
+        PatternFlowInfo field1 = new PatternFlowInfo(1, 2, 2, "pattern_flow_1.png",
+            "pattern_flow_coord_1.png", 0f, 1f, 0f, 1f);
+        PatternFlowInfo plain0 = new PatternFlowInfo(0, 2, 2, "", "", 0f, 1f, 0f, 1f);
+        PatternFlowInfo plain1 = new PatternFlowInfo(1, 2, 2, "", "", 0f, 1f, 0f, 1f);
+
+        PatternSetInfo perField = new PatternSetInfo(16, 1f, 2, "patterns_atlas.png",
+            new PatternLayerInfo[]{layer}, new PatternFlowInfo[]{field0, field1}, 14, 2);
+        PatternSetInfo grid = new PatternSetInfo(16, 1f, 2, "patterns_atlas.png",
+            new PatternLayerInfo[]{layer}, new PatternFlowInfo[]{plain0, plain1}, 15, 2,
+            new PatternFlowAtlas("pattern_flow.png", 2, 2, 2, 1, 2),
+            new PatternFlowAtlas("pattern_flow_coord.png", 2, 2, 2, 1, 2));
+
+        GridResult result = new GridResult();
+        Lwjgl3ApplicationConfiguration config = new Lwjgl3ApplicationConfiguration();
+        config.setTitle("VAT flow grid test");
+        config.setWindowedMode(VIEWPORT, VIEWPORT);
+        config.setInitialVisible(false);
+        config.setOpenGLEmulation(GLEmulation.GL30, 3, 3);
+        config.useVsync(false);
+        config.setForegroundFPS(0);
+
+        new Lwjgl3Application(new ApplicationAdapter() {
+            @Override
+            public void create() {
+                try {
+                    measureGrid(result, dir, perField, grid, palette);
+                } catch (Throwable t) {
+                    result.failure = t;
+                } finally {
+                    Gdx.app.exit();
+                }
+            }
+        }, config);
+
+        if (result.failure != null) throw new AssertionError("GL run failed", result.failure);
+        assertEquals(GL20.GL_NO_ERROR, result.glError, "flow grids must leave no GL error");
+        assertTrue(result.patterned > 0, "the fixture must actually paint a motif");
+        assertTrue(result.framesMatch,
+            "a version-15 flow grid must render exactly like the equivalent per-field maps");
+    }
+
+    /** Renders the flow-quad fixture twice (per-field vs grid) and compares the frames. */
+    private static void measureGrid(GridResult result, File dir, PatternSetInfo perField,
+                                    PatternSetInfo grid, ColorPalette palette) {
+        int width = Gdx.graphics.getBackBufferWidth();
+        int height = Gdx.graphics.getBackBufferHeight();
+        ByteBuffer perFieldFrame = renderFlowFrame(dir, perField, palette, width, height);
+        ByteBuffer gridFrame = renderFlowFrame(dir, grid, palette, width, height);
+        result.framesMatch = perFieldFrame.equals(gridFrame);
+        int patterned = 0;
+        for (int i = 0; i < width * height; i++) {
+            int r = gridFrame.get(i * 4) & 0xFF;
+            int g = gridFrame.get(i * 4 + 1) & 0xFF;
+            int b = gridFrame.get(i * 4 + 2) & 0xFF;
+            if (r > g + 20 && r > b + 20) patterned++;
+        }
+        result.patterned = patterned;
+        result.glError = Gdx.gl.glGetError();
+    }
+
+    /** Draws one flow-quad frame and returns its RGBA bytes. */
+    private static ByteBuffer renderFlowFrame(File dir, PatternSetInfo info, ColorPalette palette,
+                                              int width, int height) {
+        VatPatternAssets assets = VatPatternAssets.load(info, new FileHandle(dir), palette);
+        VatInstancedMesh batch = new VatInstancedMesh(flowQuadMesh(), identityAnimation(), 1);
+        try {
+            Gdx.gl.glViewport(0, 0, width, height);
+            Gdx.gl.glClearColor(0f, 0f, 0f, 1f);
+            Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
+            batch.setPatternAssets(assets);
+            batch.setDefaultPatternMask(1);
+            batch.begin();
+            batch.add(0f, 0f, 0f);
+            batch.render(IDENTITY);
+            ByteBuffer pixels = BufferUtils.newByteBuffer(width * height * 4);
+            Gdx.gl.glReadPixels(0, 0, width, height, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, pixels);
+            return pixels;
+        } finally {
+            batch.dispose();
+            assets.dispose();
+        }
+    }
+
+    /** Two triangles in NDC, pattern UVs 0..1, every vertex selecting flow index 1. */
+    private static VatMeshData flowQuadMesh() {
+        float[] positions = {
+            -1f, -1f, 0f,  1f, -1f, 0f,  1f, 1f, 0f,
+            -1f, -1f, 0f,  1f,  1f, 0f, -1f, 1f, 0f
+        };
+        float[] colors = new float[positions.length / 3 * 4];
+        for (int i = 0; i < colors.length; i += 4) {
+            colors[i] = 0.4f;
+            colors[i + 1] = 0.2f;
+            colors[i + 2] = 0.8f;
+            colors[i + 3] = 1f;
+        }
+        int[] ids = new int[6 * VatFormat.INFLUENCES];
+        float[] weights = new float[6 * VatFormat.INFLUENCES];
+        for (int i = 0; i < 6; i++) weights[i * VatFormat.INFLUENCES] = 1f;
+        float[] patternUvs = {0f, 0f, 1f, 0f, 1f, 1f, 0f, 0f, 1f, 1f, 0f, 1f};
+        float[] patternFlow = {1f, 1f, 1f, 1f, 1f, 1f};
+        return new VatMeshData(positions, colors, ids, weights, null,
+            new String[]{"bone"}, null, null, null, patternUvs, patternUvs.clone(), patternFlow);
+    }
+
+    /** Writes a 2x1 grid of 2x2 cells: {@code cell0} on the left, {@code cell1} on the right. */
+    private static void writeCellGrid(File file, int cell0, int cell1) throws Exception {
+        BufferedImage image = new BufferedImage(4, 2, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < 2; y++) {
+            for (int x = 0; x < 2; x++) {
+                image.setRGB(x, y, cell0);
+                image.setRGB(x + 2, y, cell1);
+            }
+        }
+        if (!ImageIO.write(image, "png", file)) {
+            throw new IllegalStateException("PNG writer is unavailable");
+        }
+    }
+
+    /** Packs one flow coordinate pair the way the editor does ({@code R:G = u}, {@code B:A = v}). */
+    private static int coordTexel(float u, float v) {
+        int u16 = Math.round(Math.max(0f, Math.min(1f, u)) * 65535f);
+        int v16 = Math.round(Math.max(0f, Math.min(1f, v)) * 65535f);
+        return ((v16 & 0xFF) << 24) | ((u16 >> 8) << 16) | ((u16 & 0xFF) << 8) | (v16 >> 8);
+    }
+
+    /** What the GL thread measured for the per-field vs grid comparison. */
+    private static final class GridResult {
+        int glError;
+        int patterned;
+        boolean framesMatch;
+        Throwable failure;
+    }
+
     /** Writes an 8-bit grayscale PNG the way the mesheditor does (coverage in the gray value). */
     private static void writeGrayPng(File file, int size, GrayPixel pixel) throws Exception {
         BufferedImage image = new BufferedImage(size, size, BufferedImage.TYPE_BYTE_GRAY);
@@ -398,3 +567,4 @@ class VatPatternGlTest {
         Throwable failure;
     }
 }
+

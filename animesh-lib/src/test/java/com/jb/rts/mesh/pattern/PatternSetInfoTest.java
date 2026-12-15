@@ -234,6 +234,75 @@ class PatternSetInfoTest {
     }
 
     @Test
+    void parsesTheVersion15FlowGrids() {
+        String v15 = """
+            {
+              "pattern": {
+                "version": 15,
+                "maskSize": 1024,
+                "worldSpan": 64.5,
+                "atlasSize": 2048,
+                "flowCount": 10,
+                "flowSize": 128,
+                "flowAtlas": { "file": "pattern_flow.png", "width": 128, "height": 128,
+                               "columns": 4, "rows": 3, "count": 10 },
+                "flowCoordAtlas": { "file": "pattern_flow_coord.png", "width": 128, "height": 128,
+                                    "columns": 4, "rows": 3 },
+                "layers": [
+                  { "bit": 0, "name": "stripes", "maskFile": "pattern_mask_0.png",
+                    "flow": 0, "step": 10, "atlasRect": [0.0, 0.0, 0.5, 0.5] }
+                ],
+                "flowFields": [
+                  { "index": 0, "objectId": "head", "width": 128, "height": 128,
+                    "coordRange": [-10, 10, -20, 20] },
+                  { "index": 1, "objectId": "ear", "width": 128, "height": 128,
+                    "coordRange": [-10, 10, -20, 20] }
+                ]
+              }
+            }
+            """;
+        PatternSetInfo info = PatternSetInfo.fromJson(new JsonReader().parse(v15).get("pattern"));
+
+        assertNotNull(info);
+        assertTrue(info.hasFlowAtlas());
+        PatternFlowAtlas directions = info.flowAtlas();
+        assertNotNull(directions);
+        assertEquals("pattern_flow.png", directions.file());
+        assertEquals(128, directions.width());
+        assertEquals(128, directions.height());
+        assertEquals(4, directions.columns());
+        assertEquals(3, directions.rows());
+        assertEquals(10, directions.count());
+        assertEquals(1, directions.cellX(9), "index 9 sits in column 1 of a 4-wide grid");
+        assertEquals(2, directions.cellY(9), "index 9 sits in row 2 of a 4-wide grid");
+        assertTrue(directions.hasCell(9));
+        assertFalse(directions.hasCell(10));
+
+        PatternFlowAtlas coords = info.flowCoordAtlas();
+        assertNotNull(coords);
+        assertEquals("pattern_flow_coord.png", coords.file());
+        assertEquals(12, coords.count(), "an omitted count fills the whole grid");
+
+        // Version 14 keeps per-field PNGs and no grids.
+        PatternSetInfo legacy = PatternSetInfo.fromJson(
+            new JsonReader().parse(JSON).get("pattern"));
+        assertFalse(legacy.hasFlowAtlas());
+        assertNull(legacy.flowAtlas());
+        assertNull(legacy.flowCoordAtlas());
+    }
+
+    @Test
+    void flowGridRejectsACountThatDoesNotFit() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+            () -> new PatternFlowAtlas("pattern_flow.png", 128, 128, 2, 2, 5));
+        assertTrue(error.getMessage().contains("only holds 4"));
+
+        assertThrows(IllegalArgumentException.class,
+            () -> new PatternFlowAtlas("  ", 128, 128, 1, 1, 1),
+            "an atlas without a file name is not a grid");
+    }
+
+    @Test
     void decode16MatchesTheShaderFormula() {
         assertEquals(0f, PatternFlowInfo.decode16(0f, 0f));
         assertEquals(1f, PatternFlowInfo.decode16(1f, 1f), 1e-6f);

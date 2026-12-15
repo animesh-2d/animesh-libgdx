@@ -5,9 +5,12 @@ import com.badlogic.gdx.utils.JsonValue;
 import java.util.Arrays;
 
 /**
- * Immutable version-12 pattern metadata: the ordered layer list, the shared flow fields and the
- * sidecar image names. The per-vertex {@code patternUv} table lives on
+ * Immutable pattern metadata: the ordered layer list, the shared flow fields and the sidecar image
+ * names. The per-vertex {@code patternUv} table lives on
  * {@link com.jb.rts.mesh.vat.VatMeshData}; this class only describes how those UVs are rendered.
+ *
+ * <p>Version 15 may pack every object's flow maps into two grid PNGs ({@link PatternFlowAtlas});
+ * version 14 and older keep one PNG per field, which this class still describes.</p>
  *
  * <p>The class is deliberately free of GL types so a loader can parse it without a window.
  * {@code com.jb.rts.mesh.vat.VatPatternAssets} turns it into textures, uniforms and a disposable
@@ -26,6 +29,10 @@ public final class PatternSetInfo {
     private final PatternFlowInfo[] flowFields;
     private final int version;
     private final int flowSize;
+    /** Direction-map grid of a version-15 export, or {@code null} for per-field direction PNGs. */
+    private final PatternFlowAtlas flowAtlas;
+    /** Coordinate-map grid of a version-15 export, or {@code null} for per-field coordinate PNGs. */
+    private final PatternFlowAtlas flowCoordAtlas;
 
     /**
      * Creates a validated set.
@@ -49,6 +56,22 @@ public final class PatternSetInfo {
     public PatternSetInfo(int maskSize, float worldSpan, int atlasSize, String atlasFile,
                           PatternLayerInfo[] layers, PatternFlowInfo[] flowFields,
                           int version, int flowSize) {
+        this(maskSize, worldSpan, atlasSize, atlasFile, layers, flowFields, version, flowSize,
+            null, null);
+    }
+
+    /**
+     * Full form including the version-15 flow grids. A grid packs every object's map of one type
+     * into a single PNG (see {@link PatternFlowAtlas}); when a grid is present the per-field
+     * {@link PatternFlowInfo#file()}/{@link PatternFlowInfo#coordFile()} names are ignored.
+     *
+     * @param flowAtlas      direction-map grid, or {@code null}
+     * @param flowCoordAtlas coordinate-map grid, or {@code null}
+     */
+    public PatternSetInfo(int maskSize, float worldSpan, int atlasSize, String atlasFile,
+                          PatternLayerInfo[] layers, PatternFlowInfo[] flowFields,
+                          int version, int flowSize,
+                          PatternFlowAtlas flowAtlas, PatternFlowAtlas flowCoordAtlas) {
         if (maskSize < 16 || maskSize > 4096) {
             throw new IllegalArgumentException("maskSize must be 16..4096, was " + maskSize);
         }
@@ -97,6 +120,8 @@ public final class PatternSetInfo {
         this.flowFields = flowCopy;
         this.version = Math.max(0, version);
         this.flowSize = flowSize > 0 ? flowSize : 128;
+        this.flowAtlas = flowAtlas;
+        this.flowCoordAtlas = flowCoordAtlas;
 
         // A skeleton layer samples its flow map; a missing field would otherwise sample the
         // neutral fallback and silently paint a different marking. Planar layers do not use the
@@ -149,7 +174,9 @@ public final class PatternSetInfo {
             layers,
             flows,
             node.getInt("version", 12),
-            node.getInt("flowSize", 0));
+            node.getInt("flowSize", 0),
+            PatternFlowAtlas.fromJson(node.get("flowAtlas")),
+            PatternFlowAtlas.fromJson(node.get("flowCoordAtlas")));
     }
 
     /** Square edge of every coverage mask. */
@@ -205,6 +232,27 @@ public final class PatternSetInfo {
     /** Edge of the square flow-coordinate maps, or {@code 0} when the export does not say. */
     public int flowSize() {
         return flowSize > 0 ? flowSize : 128;
+    }
+
+    /**
+     * Direction-map grid of a version-15 export ({@code pattern.flowAtlas}), or {@code null} when
+     * every field carries its own {@code file}.
+     */
+    public PatternFlowAtlas flowAtlas() {
+        return flowAtlas;
+    }
+
+    /**
+     * Coordinate-map grid of a version-15 export ({@code pattern.flowCoordAtlas}), or {@code null}
+     * when every field carries its own {@code coordFile}.
+     */
+    public PatternFlowAtlas flowCoordAtlas() {
+        return flowCoordAtlas;
+    }
+
+    /** True when at least one flow map type is packed into a grid (version 15). */
+    public boolean hasFlowAtlas() {
+        return flowAtlas != null || flowCoordAtlas != null;
     }
 
     /** Layer with the stable instance bit, or {@code null}. */

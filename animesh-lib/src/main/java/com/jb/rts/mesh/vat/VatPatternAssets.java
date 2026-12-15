@@ -15,6 +15,7 @@ import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.jb.rts.mesh.blend.ColorPalette;
+import com.jb.rts.mesh.pattern.PatternFlowAtlas;
 import com.jb.rts.mesh.pattern.PatternFlowInfo;
 import com.jb.rts.mesh.pattern.PatternLayerInfo;
 import com.jb.rts.mesh.pattern.PatternSetInfo;
@@ -311,7 +312,7 @@ public final class VatPatternAssets implements Disposable {
                     decoded.dispose();
                 }
             }
-            return new TextureArray(new CoverageArrayData(coverage, width, height));
+            return new TextureArray(new PixmapArrayData(coverage));
         } finally {
             // The array consumed the bytes above; the pixmaps are no longer needed.
             for (Pixmap pixmap : coverage) disposeQuietly(pixmap);
@@ -379,80 +380,46 @@ public final class VatPatternAssets implements Disposable {
         }
     }
 
-    /** Uploads the normalised coverage pixmaps as one 2D texture array, slice by slice. */
-    private static final class CoverageArrayData implements TextureArrayData {
-        private final Pixmap[] pixmaps;
-        private final int width;
-        private final int height;
-
-        CoverageArrayData(Pixmap[] pixmaps, int width, int height) {
-            this.pixmaps = pixmaps;
-            this.width = width;
-            this.height = height;
-        }
-
-        @Override public boolean isPrepared() { return true; }
-        @Override public void prepare() { }
-        @Override public boolean isManaged() { return false; }
-        @Override public int getWidth() { return width; }
-        @Override public int getHeight() { return height; }
-        @Override public int getDepth() { return pixmaps.length; }
-        @Override public int getInternalFormat() { return GL20.GL_RGBA; }
-        @Override public int getGLType() { return GL20.GL_UNSIGNED_BYTE; }
-
-        @Override
-        public void consumeTextureArrayData() {
-            for (int i = 0; i < pixmaps.length; i++) {
-                Gdx.gl30.glTexSubImage3D(GL30.GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, width, height, 1,
-                    GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, pixmaps[i].getPixels());
-            }
-        }
-    }
-
     /**
      * Loads the two per-object flow texture arrays: the baked <b>coordinates</b> the lattice
      * samples and the <b>directions</b> (angle R, confidence G) the stamps rotate with - the same
      * bytes the editor preview uses, so a skeleton layer with base rotation {@code 0°} follows the
-     * flow arrows in game. A texture array needs equal dimensions, so a pre-14 export whose fields
-     * were sized differently is resampled onto the first coordinate grid (nearest, which keeps the
-     * 16-bit texel values and the direction bytes exact).
+     * flow arrows in game.
+     *
+     * <p>Version 15 packs every object's map of one type into a single grid PNG
+     * ({@link PatternFlowAtlas}); version 14 and older keep one PNG per field. Both generations are
+     * cut into one texture-array slice per object here, so the shader, the sampler units and the
+     * per-type filters (nearest for directions, linear for coordinates) are identical either way.
+     * A texture array needs equal dimensions, so a map whose size differs is resampled onto the
+     * first coordinate grid (nearest, which keeps the 16-bit texel values and the direction bytes
+     * exact).</p>
      */
     private static FlowArrays createFlowArrays(PatternSetInfo info, FileHandle dir) {
         PatternFlowInfo[] fields = info.flowFields();
         if (fields.length == 0) return new FlowArrays(null, null);
         int depth = 0;
         for (PatternFlowInfo field : fields) depth = Math.max(depth, field.index() + 1);
-        FileHandle[] coordFiles = new FileHandle[depth];
-        FileHandle[] directionFiles = new FileHandle[depth];
-        for (PatternFlowInfo field : fields) {
-            FileHandle coord = dir.child(field.coordFile());
-            checkFile(coord, "flow coordinates " + field.index());
-            coordFiles[field.index()] = coord;
-            String directionName = field.file();
-            if (directionName != null && !directionName.isBlank()) {
-                // A declared direction map must exist: silently dropping it would rotate no
-                // motif and make the game look different from the editor without any error.
-                FileHandle direction = dir.child(directionName);
-                checkFile(direction, "flow directions " + field.index());
-                directionFiles[field.index()] = direction;
-            }
-        }
-        int width = -1;
-        int height = -1;
-        for (FileHandle file : coordFiles) {
-            if (file == null) continue;
-            Pixmap probe = new Pixmap(file);
-            width = probe.getWidth();
-            height = probe.getHeight();
-            probe.dispose();
-            break;
-        }
-        TextureArray coordinates = createFlowTextureArray(coordFiles, width, height, false);
+
+        Pixmap[] coordPixmaps = null;
+        Pixmap[] dirPixmaps = null;
+        TextureArray coordinates = null;
         TextureArray directions = null;
+        int[] size = new int[2];
         try {
+            PatternFlowAtlas coordAtlas = info.flowCoordAtlas();
+            coordPixmaps = coordAtlas != null
+                ? loadAtlasSlices(coordAtlas, dir, depth, -1, -1, size, false)
+                : loadFileSlices(flowFileNames(fields, true, depth), dir, depth, -1, -1, size,
+                    false);
+            PatternFlowAtlas dirAtlas = info.flowAtlas();
+            dirPixmaps = dirAtlas != null
+                ? loadAtlasSlices(dirAtlas, dir, depth, size[0], size[1], size, true)
+                : loadFileSlices(flowFileNames(fields, false, depth), dir, depth, size[0], size[1],
+                    size, true);
+            coordinates = new TextureArray(new PixmapArrayData(coordPixmaps));
             coordinates.setFilter(TextureFilter.Linear, TextureFilter.Linear);
             coordinates.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
-            directions = createFlowTextureArray(directionFiles, width, height, true);
+            directions = new TextureArray(new PixmapArrayData(dirPixmaps));
             // A flow angle wraps from 255 back to 0. Linear filtering would blend the two texels
             // on either side of that seam into an invented 180° band across the object.
             directions.setFilter(TextureFilter.Nearest, TextureFilter.Nearest);
@@ -463,45 +430,176 @@ public final class VatPatternAssets implements Disposable {
             disposeQuietly(coordinates);
             disposeQuietly(directions);
             throw e;
+        } finally {
+            // Both array constructors upload synchronously; the native pixmaps are dead afterwards.
+            disposePixmaps(coordPixmaps);
+            disposePixmaps(dirPixmaps);
         }
     }
 
+    /** File names per flow index; {@code ""} when the export does not declare one. */
+    private static String[] flowFileNames(PatternFlowInfo[] fields, boolean coordinates, int depth) {
+        String[] names = new String[depth];
+        for (int i = 0; i < depth; i++) names[i] = "";
+        for (PatternFlowInfo field : fields) {
+            String name = coordinates ? field.coordFile() : field.file();
+            names[field.index()] = name != null ? name : "";
+        }
+        return names;
+    }
+
     /**
-     * Uploads one flow texture array, one slice per connected object.
+     * Loads one version-15 flow grid and cuts every cell into its own slice pixmap.
      *
-     * @param files           one file per slice; a {@code null} slot is filled with the first file
-     *                        (coordinates, like the pre-version-14 single field) or with a zero
-     *                        slice (a missing direction means "no rotation")
-     * @param zeroWhenMissing {@code true} fills {@code null} slots with zeros instead of a fallback
+     * <p>Cutting on the CPU is deliberate: a shader sampling the grid directly would need half-texel
+     * insets per cell, and the two map types need different filters. Slicing here keeps the texture
+     * array, the sampler units and the filters identical to a per-field export.</p>
+     *
+     * @param atlas           the declared grid (cell {@code i} = flow index {@code i})
+     * @param depth           number of slices the mesh addresses
+     * @param width           cell width to produce, {@code <= 0} = the declared cell size
+     * @param height          cell height to produce, {@code <= 0} = the declared cell size
+     * @param sizeOut         receives the produced {@code {width, height}}
+     * @param zeroWhenMissing {@code true}: indices without a cell become zero slices (directions,
+     *                        "no rotation"); {@code false}: they repeat the first cell
+     *                        (coordinates, like the pre-14 single field)
      */
-    private static TextureArray createFlowTextureArray(FileHandle[] files, int width, int height,
-                                                       boolean zeroWhenMissing) {
-        FileHandle fallback = null;
-        if (!zeroWhenMissing) {
-            for (FileHandle file : files) {
-                if (file != null) {
-                    fallback = file;
-                    break;
-                }
-            }
-        }
-        Pixmap[] pixmaps = new Pixmap[files.length];
+    private static Pixmap[] loadAtlasSlices(PatternFlowAtlas atlas, FileHandle dir, int depth,
+                                            int width, int height, int[] sizeOut,
+                                            boolean zeroWhenMissing) {
+        FileHandle file = dir.child(atlas.file());
+        checkFile(file, "flow atlas " + atlas.file());
+        int cellWidth = width > 0 ? width : atlas.width();
+        int cellHeight = height > 0 ? height : atlas.height();
+        int expectedWidth = atlas.columns() * atlas.width();
+        int expectedHeight = atlas.rows() * atlas.height();
+        Pixmap grid = new Pixmap(file);
+        Pixmap[] slices = new Pixmap[depth];
         try {
-            for (int i = 0; i < files.length; i++) {
+            if (grid.getWidth() < expectedWidth || grid.getHeight() < expectedHeight) {
+                throw new IllegalStateException("Flow atlas '" + atlas.file() + "' is "
+                    + grid.getWidth() + "x" + grid.getHeight() + " but declares "
+                    + atlas.columns() + "x" + atlas.rows() + " cells of "
+                    + atlas.width() + "x" + atlas.height() + " (needs at least "
+                    + expectedWidth + "x" + expectedHeight + ")");
+            }
+            Pixmap reference = null;
+            for (int i = 0; i < depth; i++) {
+                if (!atlas.hasCell(i)) continue;
+                slices[i] = cutCell(grid, atlas, i, cellWidth, cellHeight);
+                if (reference == null) reference = slices[i];
+            }
+            if (reference == null) {
+                throw new IllegalStateException("Flow atlas '" + atlas.file()
+                    + "' declares no cell, so no object can sample a map");
+            }
+            for (int i = 0; i < depth; i++) {
+                if (slices[i] != null) continue;
+                slices[i] = zeroWhenMissing
+                    ? zeroPixmap(cellWidth, cellHeight)
+                    : copyPixmap(reference);
+            }
+            sizeOut[0] = cellWidth;
+            sizeOut[1] = cellHeight;
+            return slices;
+        } catch (RuntimeException e) {
+            disposePixmaps(slices);
+            throw e;
+        } finally {
+            grid.dispose();
+        }
+    }
+
+    /** Copies one grid cell, resampling nearest when the target cell size differs. */
+    private static Pixmap cutCell(Pixmap grid, PatternFlowAtlas atlas, int index,
+                                  int width, int height) {
+        Pixmap cell = new Pixmap(width, height, Pixmap.Format.RGBA8888);
+        cell.setBlending(Pixmap.Blending.None);
+        // Nearest: the texels hold packed 16-bit coordinates / angle bytes, not colours to blend.
+        cell.setFilter(Pixmap.Filter.NearestNeighbour);
+        cell.drawPixmap(grid,
+            atlas.cellX(index) * atlas.width(), atlas.cellY(index) * atlas.height(),
+            atlas.width(), atlas.height(), 0, 0, width, height);
+        return cell;
+    }
+
+    /** Exact copy of one sliced map (same size, no filtering, so the texels stay identical). */
+    private static Pixmap copyPixmap(Pixmap source) {
+        Pixmap copy = new Pixmap(source.getWidth(), source.getHeight(), Pixmap.Format.RGBA8888);
+        copy.setBlending(Pixmap.Blending.None);
+        copy.drawPixmap(source, 0, 0);
+        return copy;
+    }
+
+    /**
+     * Loads one version-14 (or older) flow map type: one PNG per field. Missing indices follow the
+     * same policy as {@link #loadAtlasSlices}.
+     *
+     * @param names           file name per flow index ({@code ""} = not declared)
+     * @param width           slice width to produce, {@code <= 0} = the first file's width
+     * @param height          slice height to produce, {@code <= 0} = the first file's height
+     * @param sizeOut         receives the produced {@code {width, height}}
+     * @param zeroWhenMissing {@code true} for directions, {@code false} for coordinates
+     */
+    private static Pixmap[] loadFileSlices(String[] names, FileHandle dir, int depth,
+                                           int width, int height, int[] sizeOut,
+                                           boolean zeroWhenMissing) {
+        FileHandle[] files = new FileHandle[depth];
+        FileHandle reference = null;
+        for (int i = 0; i < depth; i++) {
+            String name = names[i];
+            if (name == null || name.isBlank()) continue;
+            FileHandle file = dir.child(name);
+            // A declared map must exist: silently dropping it would rotate no motif (or decode no
+            // coordinates) and make the game look different from the editor without any error.
+            checkFile(file, zeroWhenMissing ? "flow directions " + i : "flow coordinates " + i);
+            files[i] = file;
+            if (reference == null) reference = file;
+        }
+        int cellWidth = width;
+        int cellHeight = height;
+        if (reference != null && (cellWidth <= 0 || cellHeight <= 0)) {
+            Pixmap probe = new Pixmap(reference);
+            try {
+                cellWidth = probe.getWidth();
+                cellHeight = probe.getHeight();
+            } finally {
+                probe.dispose();
+            }
+        }
+        if (cellWidth <= 0 || cellHeight <= 0) {
+            throw new IllegalStateException("Pattern declares " + depth + " flow field(s) but no "
+                + (zeroWhenMissing ? "direction" : "coordinate") + " map: version 15 exports write "
+                + "pattern_flow.png/pattern_flow_coord.png, older ones one PNG per field.");
+        }
+        Pixmap[] slices = new Pixmap[depth];
+        try {
+            for (int i = 0; i < depth; i++) {
                 if (files[i] != null) {
-                    pixmaps[i] = loadPixmap(files[i], width, height);
+                    slices[i] = loadPixmap(files[i], cellWidth, cellHeight);
+                } else if (!zeroWhenMissing && reference != null) {
+                    slices[i] = loadPixmap(reference, cellWidth, cellHeight);
                 } else if (zeroWhenMissing) {
-                    pixmaps[i] = zeroPixmap(width, height);
-                } else {
-                    pixmaps[i] = loadPixmap(fallback, width, height);
+                    slices[i] = zeroPixmap(cellWidth, cellHeight);
                 }
             }
-            return new TextureArray(new PixmapArrayData(pixmaps));
-        } finally {
-            // The TextureArray constructor uploads every slice; the native pixmaps are not needed
-            // afterwards (and keeping them alive would leak one Pixmap per object and array).
-            for (Pixmap pixmap : pixmaps) disposeQuietly(pixmap);
+            if (!zeroWhenMissing && reference == null) {
+                throw new IllegalStateException("Pattern declares no flow coordinate map, so no "
+                    + "object can sample a map: version 15 exports write pattern_flow_coord.png.");
+            }
+            sizeOut[0] = cellWidth;
+            sizeOut[1] = cellHeight;
+            return slices;
+        } catch (RuntimeException e) {
+            disposePixmaps(slices);
+            throw e;
         }
+    }
+
+    /** Disposes every non-null pixmap of a slice array. */
+    private static void disposePixmaps(Pixmap[] pixmaps) {
+        if (pixmaps == null) return;
+        for (Pixmap pixmap : pixmaps) disposeQuietly(pixmap);
     }
 
     /** Loads a pixmap and resamples it onto the flow grid when its size differs. */
@@ -694,9 +792,12 @@ public final class VatPatternAssets implements Disposable {
     }
 
     /**
-     * Minimal {@link TextureArrayData} over in-memory flow maps. LibGDX's file-backed array
-     * data cannot be used here because a pre-14 export may mix field sizes and needs resampling
-     * first.
+     * Minimal {@link TextureArrayData} over in-memory pattern maps.
+     *
+     * <p>LibGDX's file-backed array data cannot be used for the masks (a grayscale PNG decodes into
+     * an alpha-only pixmap and has to be normalised into R first) nor for the flow maps (a
+     * version-15 grid has to be cut into slices, and a pre-14 export may mix field sizes and needs
+     * resampling first).</p>
      */
     private static final class PixmapArrayData implements TextureArrayData {
         private final Pixmap[] pixmaps;
