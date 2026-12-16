@@ -140,6 +140,58 @@ class VatShadersTest {
     }
 
     @Test
+    void shaderImplementsTheVersion16InkContract() {
+        for (boolean es : new boolean[]{false, true}) {
+            String label = es ? "ES" : "desktop";
+            String fragment = VatShaders.fragmentShaderSource(es);
+
+            assertTrue(fragment.contains(VatShaders.UNIFORM_INK_MAP),
+                label + ": the ink map sampler is missing");
+            assertTrue(fragment.contains("sampler2D " + VatShaders.UNIFORM_INK_MAP),
+                label + ": the ink map must be a sampler2D");
+            assertTrue(fragment.contains(VatShaders.UNIFORM_INK_PALETTE),
+                label + ": the ink palette sampler is missing");
+            for (String uniform : new String[]{
+                VatShaders.UNIFORM_HAS_INK, VatShaders.UNIFORM_INK_BIT,
+                VatShaders.UNIFORM_INK_DISTANCE_RANGE, VatShaders.UNIFORM_INK_ARC_RANGE,
+                VatShaders.UNIFORM_INK_HALF_WIDTH, VatShaders.UNIFORM_INK_FEATHER,
+                VatShaders.UNIFORM_INK_OPACITY, VatShaders.UNIFORM_INK_COLOR,
+                VatShaders.UNIFORM_INK_PALETTE_INDEX, VatShaders.UNIFORM_INK_PALETTE_ROWS,
+                VatShaders.UNIFORM_INK_MOTIF, VatShaders.UNIFORM_INK_REPEAT}) {
+                assertTrue(fragment.contains(uniform), label + ": missing uniform '" + uniform + "'");
+            }
+            assertTrue(fragment.contains("vec4 inkSample()"),
+                label + ": the ink pass needs its sampling helper");
+            assertTrue(fragment.contains("texture(" + VatShaders.UNIFORM_INK_MAP + ", v_patternUv)"),
+                label + ": the map must be sampled in pattern UV space (no new attribute)");
+            assertTrue(fragment.contains("decode16(texel.rg) * u_inkDistanceRange"),
+                label + ": R:G must decode to the distance in mesh units");
+            assertTrue(fragment.contains("decode16(texel.ba) * u_inkArcRange"),
+                label + ": B:A must decode to the along-stroke arc length");
+            assertTrue(fragment.contains("smoothstep(u_inkHalfWidth - feather,"),
+                label + ": the authored feather must anti-alias the stroke edge");
+            assertTrue(fragment.contains("step(0.5, phase)"),
+                label + ": the dash motif must be a function of the arc length");
+            assertTrue(fragment.contains("u_inkPaletteIndex >= 0"),
+                label + ": a palette-indexed ink colour must reach the ink palette");
+            assertTrue(fragment.contains("1u << uint(u_inkBit)"),
+                label + ": the outline must use its own stable instance-mask bit");
+            assertTrue(fragment.contains("if (u_hasInk > 0.5)"),
+                label + ": the ink pass must be skippable for an unpainted mesh");
+            assertTrue(fragment.contains("rgb = ink.rgb + rgb * (1.0 - ink.a)"),
+                label + ": premultiplied ink must composite over the surface");
+            assertFalse(fragment.contains("__INK_MAP_UNIFORM__"),
+                label + ": the ink sampler placeholder must be replaced");
+            assertFalse(fragment.contains("__INK_PALETTE_UNIFORM__"),
+                label + ": the ink palette placeholder must be replaced");
+            if (es) {
+                assertTrue(fragment.contains("uniform highp sampler2D u_inkMap"),
+                    "ES needs an explicit sampler precision");
+            }
+        }
+    }
+
+    @Test
     void fragmentSourceDeclaresItsOwnOutput() {
         for (boolean es : new boolean[]{false, true}) {
             String fragment = VatShaders.fragmentShaderSource(es);
@@ -379,7 +431,8 @@ class VatShadersTest {
                 label + ": the vertex stage must not declare the model texture");
 
             String[] fragmentSamplers = {
-                VatShaders.UNIFORM_PATTERN_ATLAS, VatShaders.UNIFORM_PATTERN_PALETTE
+                VatShaders.UNIFORM_PATTERN_ATLAS, VatShaders.UNIFORM_PATTERN_PALETTE,
+                VatShaders.UNIFORM_INK_MAP, VatShaders.UNIFORM_INK_PALETTE
             };
             for (String sampler : fragmentSamplers) {
                 assertTrue(count(fragment, "sampler2D " + sampler + ";") == 1,

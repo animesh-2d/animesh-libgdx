@@ -47,6 +47,22 @@ uniform vec4  u_patternDetail[16];  // (jitterAngle, opacity, planar, flowIndex)
 uniform vec4  u_patternAdapt[16];   // (flowStretch 0..1, chevronAngle 0..45°, -, -)
 uniform vec4  u_patternBits[16];    // (bit, blendCode, dominantIndex, averageCoverage)
 
+// ---- version-16 comic ink outline: one baked distance/arc map in pattern UV space ----
+__INK_MAP_UNIFORM__
+__INK_PALETTE_UNIFORM__
+uniform float u_hasInk;             // 1.0 = the batch bound an ink map
+uniform int   u_inkBit;             // instance-mask bit of the outline, -1 = off
+uniform float u_inkDistanceRange;   // mesh units encoded by R:G
+uniform float u_inkArcRange;        // mesh units encoded by B:A
+uniform float u_inkHalfWidth;       // authored width / 2, mesh units
+uniform float u_inkFeather;         // anti-alias band, mesh units
+uniform float u_inkOpacity;
+uniform vec4  u_inkColor;           // non-premultiplied; a = master alpha
+uniform int   u_inkPaletteIndex;    // >= 0 selects a palette colour
+uniform int   u_inkPaletteRows;
+uniform int   u_inkMotif;           // 0 solid, 1 dash, 2 stitch
+uniform float u_inkRepeat;          // mesh units per motif repeat
+
 uniform vec4  u_overrideColor;
 uniform float u_useOverride;
 
@@ -273,6 +289,49 @@ vec4 patternLayer(int layer) {
     return vec4(accum.rgb / accum.a, accum.a);
 }
 
+/** Colour of the ink pass: its own palette (per-instance row) or the uniform colour. */
+vec3 inkPaletteColor(float index255) {
+    int rows = max(u_inkPaletteRows, 1);
+    int row = clamp(v_instancePaletteRow, 0, rows - 1);
+    return texture(u_inkPalette,
+        vec2((index255 + 0.5) / 256.0, (float(row) + 0.5) / float(rows))).rgb;
+}
+
+/**
+ * One comic ink sample in pattern UV space (version 16), premultiplied like patternLayer().
+ *
+ * The baked map stores two 16-bit fields: R:G is the distance to the tapered ribbon outline and
+ * B:A the along-stroke arc length. A line is drawn where
+ * `distance <= u_inkHalfWidth`, with `u_inkFeather` as the anti-aliased band; the dash / stitch
+ * motifs are pure functions of the arc length, so changing the repeat never rebakes the map.
+ * The outline is gated by its own stable bit of the per-instance mask, exactly like a layer.
+ */
+vec4 inkSample() {
+    if (u_inkBit < 0 || (v_instancePatternMask & (1u << uint(u_inkBit))) == 0u) {
+        return vec4(0.0);
+    }
+    vec4 texel = texture(u_inkMap, v_patternUv);
+    float distance = decode16(texel.rg) * u_inkDistanceRange;
+    float along = decode16(texel.ba) * u_inkArcRange;
+    float feather = max(u_inkFeather, 1e-4);
+    float coverage = 1.0 - smoothstep(u_inkHalfWidth - feather,
+                                      u_inkHalfWidth + feather, distance);
+    if (coverage <= 0.0) return vec4(0.0);
+
+    float phase = fract(along / max(u_inkRepeat, 1e-4));
+    if (u_inkMotif == 1) {
+        coverage *= step(0.5, phase);                        // dash (50 % duty)
+    } else if (u_inkMotif == 2) {
+        coverage *= 0.5 + 0.5 * sin(phase * 6.28318530718);  // stitch / thread
+    }
+    if (coverage <= 0.0) return vec4(0.0);
+
+    vec3 rgb = u_inkPaletteIndex >= 0
+        ? inkPaletteColor(float(u_inkPaletteIndex)) : u_inkColor.rgb;
+    float alpha = coverage * u_inkOpacity * u_inkColor.a;
+    return vec4(rgb * alpha, alpha);
+}
+
 void main() {
     vec4 base = v_color;
     if (u_hasTexture > 0.5) {
@@ -302,6 +361,12 @@ void main() {
                 rgb = mix(rgb, paint.rgb, paint.a);
             }
         }
+    }
+    // Version-16 comic outline: drawn over the surface (and any pattern) so the line stays
+    // crisp. inkSample() returns premultiplied colour, so compositing is source-over.
+    if (u_hasInk > 0.5) {
+        vec4 ink = inkSample();
+        rgb = ink.rgb + rgb * (1.0 - ink.a);
     }
     // mix() with a 0 factor is the exact base colour, so PATTERN_OFF is a no-op and
     // costs one uniform comparison per fragment.

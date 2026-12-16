@@ -47,6 +47,10 @@ import java.util.regex.Pattern;
  *       mask array, the flow coordinate <b>and direction</b> arrays and the palette-index
  *       atlas; the direction array rotates every skeleton stamp so base rotation {@code 0°}
  *       stays parallel to the flow arrows. See {@link VatPatternAssets}.</li>
+ *   <li>Forwards the comic ink outline (version 16) through the same {@code v_patternUv}: the
+ *       fragment stage samples the baked distance/arc map and draws the authored stroke where the
+ *       decoded distance is inside {@code halfWidth}, gated by the outline's own mask bit. See
+ *       {@link VatInkAssets} and {@code InkSetInfo}.</li>
  * </ol>
  *
  * <p>The z coordinate is <b>not</b> skinned: the mesheditor uses it purely for draw-order
@@ -178,6 +182,37 @@ public final class VatShaders {
     public static final String UNIFORM_PATTERN_PALETTE = "u_patternPalette";
     /** Maximum layers the fragment shader can draw (the instance mask still has 32 bits). */
     public static final int MAX_PATTERN_LAYERS = 16;
+
+    // ---- version-16 comic ink outline (see InkSetInfo / VatInkAssets) --------------------
+
+    /** Distance/arc map of the comic ink outline, texture unit 9. */
+    public static final String UNIFORM_INK_MAP = "u_inkMap";
+    /** 256-wide palette of a palette-indexed ink colour, texture unit 10. */
+    public static final String UNIFORM_INK_PALETTE = "u_inkPalette";
+    /** {@code 1.0} when the batch has ink assets and the outline pass may run. */
+    public static final String UNIFORM_HAS_INK = "u_hasInk";
+    /** Instance-mask bit of the outline ({@code -1} = off). */
+    public static final String UNIFORM_INK_BIT = "u_inkBit";
+    /** Mesh units encoded by the map's {@code R:G} distance channel. */
+    public static final String UNIFORM_INK_DISTANCE_RANGE = "u_inkDistanceRange";
+    /** Mesh units encoded by the map's {@code B:A} arc-length channel. */
+    public static final String UNIFORM_INK_ARC_RANGE = "u_inkArcRange";
+    /** Authored stroke width / 2, mesh units. */
+    public static final String UNIFORM_INK_HALF_WIDTH = "u_inkHalfWidth";
+    /** Anti-aliased band around {@link #UNIFORM_INK_HALF_WIDTH}, mesh units. */
+    public static final String UNIFORM_INK_FEATHER = "u_inkFeather";
+    /** Master opacity of the outline. */
+    public static final String UNIFORM_INK_OPACITY = "u_inkOpacity";
+    /** Non-premultiplied ink colour ({@code a} = master alpha). */
+    public static final String UNIFORM_INK_COLOR = "u_inkColor";
+    /** Palette slot of the ink colour, or {@code -1} for {@link #UNIFORM_INK_COLOR}. */
+    public static final String UNIFORM_INK_PALETTE_INDEX = "u_inkPaletteIndex";
+    /** Number of 256-wide rows in {@link #UNIFORM_INK_PALETTE}. */
+    public static final String UNIFORM_INK_PALETTE_ROWS = "u_inkPaletteRows";
+    /** Motif code: {@code 0} solid, {@code 1} dash, {@code 2} stitch. */
+    public static final String UNIFORM_INK_MOTIF = "u_inkMotif";
+    /** Mesh units per motif repeat (the dash/stitch phase is derived from the arc length). */
+    public static final String UNIFORM_INK_REPEAT = "u_inkRepeat";
 
     /** Per-layer atlas rectangle: {@code (u0, v0, u1, v1)}. */
     public static final String UNIFORM_PATTERN_RECT = "u_patternRect";
@@ -360,7 +395,12 @@ public final class VatShaders {
                 samplerArray(esProfile, UNIFORM_PATTERN_FLOW_DIR,
                     "flow directions (angle R, confidence G), one array slice per object"))
             .replace("__PATTERN_PALETTE_UNIFORM__",
-                sampler(esProfile, UNIFORM_PATTERN_PALETTE, "256-wide pattern palette")));
+                sampler(esProfile, UNIFORM_PATTERN_PALETTE, "256-wide pattern palette"))
+            .replace("__INK_MAP_UNIFORM__",
+                sampler(esProfile, UNIFORM_INK_MAP,
+                    "version-16 comic ink map (R:G distance, B:A arc length)"))
+            .replace("__INK_PALETTE_UNIFORM__",
+                sampler(esProfile, UNIFORM_INK_PALETTE, "256-wide ink palette")));
     }
 
     /**

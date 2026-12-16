@@ -36,6 +36,10 @@ import java.nio.IntBuffer;
  *       unpainted mesh is byte-identical to before.</li>
  *   <li><b>Optional UV VBO</b> — {@code a_texcoord0} (vec2) per expanded vertex, uploaded only
  *       when the mesh has texture coordinates ({@link VatMeshData#hasUvs()}).</li>
+ *   <li><b>Comic ink map</b> — optional {@code pattern_ink.png} on texture unit 9 plus a
+ *       256-wide palette on unit 10, handed in by {@link #setInkAssets(VatInkAssets)}. It is
+ *       sampled in the same {@code a_patternUv} space and gated by its own stable bit of the
+ *       per-instance mask, so an outline costs one texture fetch and no extra attribute.</li>
  *   <li><b>Model texture</b> — optional {@link Texture} on texture unit 4, passed to the
  *       constructor and <b>owned by the caller</b> (one picture serves all animations of an
  *       export). The fragment shader samples it instead of the per-vertex Gouraud colours and
@@ -167,6 +171,11 @@ public final class VatInstancedMesh implements Disposable {
      * caller (one set serves every batch of an export) — never disposed here.
      */
     private VatPatternAssets patternAssets;
+    /**
+     * Distance/arc map and palette of the version-16 comic ink outline, or {@code null}. Owned by
+     * the caller (one set serves every batch of an export) — never disposed here.
+     */
+    private VatInkAssets inkAssets;
     /**
      * Mask used by the convenience {@code add(...)} overloads. Explicit mask overloads ignore it.
      * Default {@code 0}: a game opts into layers per instance.
@@ -389,6 +398,13 @@ public final class VatInstancedMesh implements Disposable {
             meshData.hasPatternFlow() ? 1f : 0f);
         shader.setUniformf(VatShaders.UNIFORM_HAS_PATTERN_LOCAL_UV,
             meshData.hasPatternLocalUvs() ? 1f : 0f);
+        // Version-16 comic ink is off until setInkAssets() supplies the distance/arc map; the
+        // sampler units are fixed here so a later setInkAssets() only uploads values.
+        shader.setUniformi(VatShaders.UNIFORM_INK_MAP, VatInkAssets.MAP_UNIT);
+        shader.setUniformi(VatShaders.UNIFORM_INK_PALETTE, VatInkAssets.PALETTE_UNIT);
+        shader.setUniformf(VatShaders.UNIFORM_HAS_INK, 0f);
+        shader.setUniformi(VatShaders.UNIFORM_INK_BIT, -1);
+        shader.setUniformi(VatShaders.UNIFORM_INK_PALETTE_ROWS, 0);
         // Diagnostic body mask: bind-pose bounds for the normalisation plus the default state
         // (off, solar gold #FFB830 as the team colour). See setDebugPattern(int).
         shader.setUniformf(VatShaders.UNIFORM_LOCAL_MIN, localBounds[0], localBounds[1]);
@@ -688,7 +704,16 @@ public final class VatInstancedMesh implements Disposable {
         if (patternAssets != null) {
             patternAssets.bindTextures();
         } else {
-            for (int unit = 5; unit <= 11; unit++) boneTexture.bind(unit);
+            for (int unit = 5; unit <= 8; unit++) boneTexture.bind(unit);
+            boneTexture.bind(11);
+        }
+        // Units 9/10 belong to the version-16 ink pass (map + palette); same rule: without assets
+        // bind the bone texture, u_hasInk = 0 keeps both samplers unused.
+        if (inkAssets != null) {
+            inkAssets.bindTextures();
+        } else {
+            boneTexture.bind(VatInkAssets.MAP_UNIT);
+            boneTexture.bind(VatInkAssets.PALETTE_UNIT);
         }
 
         patternMaskBuffer.flip();
@@ -951,6 +976,50 @@ public final class VatInstancedMesh implements Disposable {
     /** The shared pattern assets this batch draws with, or {@code null}. */
     public VatPatternAssets patternAssets() {
         return patternAssets;
+    }
+
+    /**
+     * Hands the batch its shared <b>comic ink</b> assets (distance/arc map + ink palette) and
+     * uploads the ink uniforms. Pass {@code null} to switch the outline off again — that only
+     * clears a uniform, nothing is uploaded or disposed.
+     *
+     * <p>The outline is sampled in the dedicated {@code a_patternUv} space, so the mesh must carry
+     * that channel (the version-16 exporter writes it for an ink-only document as well). The
+     * assets are <b>not</b> owned by this batch: one {@link VatInkAssets} serves every animation
+     * batch of the export.</p>
+     *
+     * <p>The outline's stable bit is OR-ed into the current {@link #defaultPatternMask()}, so the
+     * convenience {@code add(...)} overloads draw it on every instance straight away. Call
+     * {@link #setDefaultPatternMask(int)} afterwards (or pass an explicit mask to {@code add}) to
+     * decide per instance — for example to outline only selected units.</p>
+     *
+     * @param assets the shared ink assets, or {@code null}
+     * @throws IllegalArgumentException when assets are given for a mesh without pattern UVs
+     */
+    public void setInkAssets(VatInkAssets assets) {
+        if (assets != null && !meshData.hasPatternUvs()) {
+            throw new IllegalArgumentException("The mesh has no a_patternUv channel; the ink map "
+                + "is sampled in pattern UV space, so export the mesh with ink (JSON 16) first.");
+        }
+        inkAssets = assets;
+        shader.bind();
+        if (assets != null) {
+            assets.applyUniforms(shader);
+            defaultPatternMask |= assets.info().maskBit();
+        } else {
+            shader.setUniformf(VatShaders.UNIFORM_HAS_INK, 0f);
+            shader.setUniformi(VatShaders.UNIFORM_INK_BIT, -1);
+        }
+    }
+
+    /** The shared comic ink assets this batch draws with, or {@code null}. */
+    public VatInkAssets inkAssets() {
+        return inkAssets;
+    }
+
+    /** True when ink assets are bound <b>and</b> the mesh carries pattern UVs. */
+    public boolean hasInk() {
+        return inkAssets != null && meshData.hasPatternUvs();
     }
 
     /**

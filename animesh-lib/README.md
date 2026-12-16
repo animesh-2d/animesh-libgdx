@@ -125,10 +125,47 @@ pattern.updatePalette(2, oilPalette);            // one 256-wide row
   mesh bounds/hitboxes keep the pattern-free silhouette
   (`MeshExport.excludedMotifTriangles` reports the count; skin and colour tables are compacted to
   match).
-* Authoring side and the exact JSON fields: the editor's `export/README.md` (JSON **version 15**:
+* Authoring side and the exact JSON fields: the editor's `export/README.md` (JSON **version 16**:
   `"patternUv"`, optional `"patternLocalUv"`, `"patternFlow"`, `"pattern"` with
   `layers`/`flowFields`/`flowCount`/`flowSize`/`coordRange` plus the `flowAtlas`/`flowCoordAtlas`
-  grids, `patterns_atlas.png`, mask PNGs and `pattern_flow.png`/`pattern_flow_coord.png`).
+  grids and the optional `ink` block, `patterns_atlas.png`, mask PNGs,
+  `pattern_flow.png`/`pattern_flow_coord.png` and `pattern_ink.png`).
+
+### Comic ink outlines (version 16)
+
+The editor's **ink pass** bakes the authored edge set of every connected object into one
+`pattern_ink.png` (RGBA8: `R:G` = 16-bit distance to the tapered ribbon outline, `B:A` = 16-bit
+along-stroke arc length) and writes a `pattern.ink` block beside it (`bit`, `enabled`, `width`,
+`feather`, `color`/`paletteIndex`, `motif`, `mapSize` and the two decode ranges). The runtime
+samples that map in the **same `a_patternUv` space** — no new vertex attribute, and an ink-only
+document needs no pattern atlas, mask array or flow maps:
+
+```java
+// JSON export, or the "<mesh>.pattern.json" sidecar written next to a baked .vat
+VatInkAssets ink = VatInkAssets.load(Gdx.files.internal("meshes/unit.pattern.json"));
+
+batch.setInkAssets(ink);      // ORs the outline bit into the default mask; null switches it off
+batch.add(x, y, frame);       // plain instances already draw the authored outline
+
+ink.updatePalette(teamPalette);   // palette-indexed ink colour, no re-bake
+ink.updatePalette(1, oilPalette); // one 256-wide row
+ink.dispose();
+```
+
+* `InkSetInfo` parses/clamps the block GL-free (same limits as the editor's `InkSet`) and exposes
+  `active()`, `halfWidth()`, `maskBit()` and `motifCode()`.
+* A line is drawn where the decoded distance is inside `width / 2`; `feather` is the anti-aliased
+  band. The map's gutter keeps real distance values, so an outer silhouette stroke is not clipped
+  at the triangle border.
+* `motif` is `solid`, `dash` (50 % duty) or `stitch` (sine thread) and is a pure function of
+  `fract(along / motifRepeatLength)` — changing the repeat never rebakes the map.
+* The outline is gated by **its own stable bit** of the 32-bit per-instance mask, exactly like a
+  pattern layer, so a game can outline selected instances only
+  (`batch.add(x, y, frame, mask)` / `batch.setDefaultPatternMask(...)`).
+* Texture units **9** (map, linear filtering — the channels are continuous fields) and **10**
+  (256-wide ink palette, nearest), matching the editor preview. `VatInkAssets.load` returns `null`
+  for a document whose ink is disabled, and a missing map fails loudly instead of drawing nothing.
+
 
 
 ### CPU pose blending (crossfading animations)
@@ -167,7 +204,8 @@ to the first.
 | `VatInstancedMesh` (VBO, VAO, shader, bone/colour/step textures) | **you** — `dispose()` |
 | the model `Texture` passed to the constructor | **you** — one picture serves every batch of the export |
 | `VatPatternAssets` (atlas, masks, flow coordinates + directions, palette) | **you** — `dispose()`; one instance serves every batch of the export |
-| `MeshExport`, `VatMeshData`, `VatAnimationData`, `PatternSetInfo` | nobody — plain Java data, garbage collected |
+| `VatInkAssets` (ink distance/arc map + ink palette) | **you** — `dispose()`; one instance serves every batch of the export |
+| `MeshExport`, `VatMeshData`, `VatAnimationData`, `PatternSetInfo`, `InkSetInfo` | nobody — plain Java data, garbage collected |
 
 Never create these objects inside `render()`: bake and upload once, then only call
 `begin()` / `add(...)` / `render(...)` per frame.
@@ -178,8 +216,8 @@ Never create these objects inside `render()`: bake and upload once, then only ca
 |---------|---------|
 | `com.jb.rts.mesh` | `MetricUnit` — the export's `measurement` unit (mm/cm/m/km ⇄ metres) |
 | `com.jb.rts.mesh.blend` | export loading (`MeshExportLoader`, `SkinExportParser`), the model (`MeshExport`, `BlendableMesh`, `ColorPalette`, `MeshSkin`, `MeshSkinClip`), the classic CPU pose blenders (`MeshBlender`, `MeshBlenderGroup`, `InstancedMeshBlenderGroup`) and animation control (`MeshAnimationClip`, `MeshBlendAnimator`, `UnitEntityBehaviour`) |
-| `com.jb.rts.mesh.vat` | the GPU pipeline: `VatFormat`, `VatMeshData`, `VatAnimationData`, `VatSkinBaker`, `VatPoseBaker`, `VatVertexOffsetBaker`, `VatAnimationBlender`, `VatInstancedMesh`, `VatPatternAssets`, `VatFile` (+ the textures `VatBoneTexture`, `VatFrameColorTexture`, `VatStepTexture`, `VatFrameStepTexture`) |
-| `com.jb.rts.mesh.pattern` | version-12 pattern metadata: `PatternSetInfo`, `PatternLayerInfo`, `PatternFlowInfo`, `PatternBlend` (no GL types, safe in a headless loader) |
+| `com.jb.rts.mesh.vat` | the GPU pipeline: `VatFormat`, `VatMeshData`, `VatAnimationData`, `VatSkinBaker`, `VatPoseBaker`, `VatVertexOffsetBaker`, `VatAnimationBlender`, `VatInstancedMesh`, `VatPatternAssets`, `VatInkAssets`, `VatFile` (+ the textures `VatBoneTexture`, `VatFrameColorTexture`, `VatStepTexture`, `VatFrameStepTexture`) |
+| `com.jb.rts.mesh.pattern` | version-12/16 pattern metadata: `PatternSetInfo`, `PatternLayerInfo`, `PatternFlowInfo`, `PatternBlend`, `InkSetInfo` (no GL types, safe in a headless loader) |
 
 The GLSL is **not** a Java string: it lives in `src/main/resources/com/jb/rts/mesh/vat/vat.vert`
 and `vat.frag`, packaged inside the jar. `VatShaders` only prepends the dialect header and fills the
@@ -206,7 +244,10 @@ them for its example selector); they are skipped only if that directory is missi
 
 All of them are GL-free. The one behaviour that only a GPU can verify — a palette edit reaching the
 uploaded vertex buffer (`VatInstancedMesh.refreshPalette`) — is covered by the opt-in live-GL test
-`VatPaletteGlTest` in the `:player` module (`./gradlew :player:test -Panimesh.gl=true`).
+`VatPaletteGlTest` in the `:player` module (`./gradlew :player:test -Panimesh.gl=true`). The comic
+ink pass has the same split: `InkSetInfoTest` parses/clamps the `pattern.ink` block and
+`VatShadersTest` guards its GLSL contract headlessly, while `VatInkGlTest` draws the outline with a
+real GL context (stroke paint, per-instance mask bit, far-distance rejection, palette row).
 
 See [`docs/MESH_BLEND.md`](docs/MESH_BLEND.md) and [`docs/VAT_INSTANCING.md`](docs/VAT_INSTANCING.md)
 for the export format and the pipeline internals.

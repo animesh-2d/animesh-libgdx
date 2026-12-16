@@ -22,6 +22,7 @@ import com.jb.rts.mesh.blend.MeshExport;
 import com.jb.rts.mesh.blend.MeshExportLoader;
 import com.jb.rts.mesh.pattern.PatternSetInfo;
 import com.jb.rts.mesh.vat.VatAnimationData;
+import com.jb.rts.mesh.vat.VatInkAssets;
 import com.jb.rts.mesh.vat.VatInstancedMesh;
 import com.jb.rts.mesh.vat.VatMeshData;
 import com.jb.rts.mesh.vat.VatPatternAssets;
@@ -1511,7 +1512,11 @@ public class MeshPlayer extends PlayerScreen {
             boundsMaxZ = clipLoader.boundsMaxZ();
             loaded = true;
             VatPatternAssets patternAssets = clipLoader.pattern();
-            patternMask = patternAssets != null ? patternAssets.info().allLayerMask() : 0;
+            VatInkAssets inkAssets = clipLoader.ink();
+            // The outline's own stable bit lives in the same 32-bit per-instance mask as the
+            // pattern layers, so the per-frame default must carry it too.
+            patternMask = (patternAssets != null ? patternAssets.info().allLayerMask() : 0)
+                | (inkAssets != null ? inkAssets.info().maskBit() : 0);
             patternPaletteRow = 0;
             buildDemoPaletteRows();
             return true;

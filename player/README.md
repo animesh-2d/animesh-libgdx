@@ -40,8 +40,8 @@ too), so a broken export never leaves you stuck.
 | **Colour** (panel, *Background*) | the window's clear colour — the picker edits a live colour, so the background changes while it is dragged |
 | **Load image… / Clear image** (panel, *Background*) | puts a picture behind the meshes / removes it again (the clear colour shows again). Dropping a `*.png` / `*.jpg` / `*.jpeg` / `*.bmp` onto the window does the same |
 | **Image fit** (panel, *Background*) | **Cover** (fills the window, crops the overhang), **Fit** (shows the whole picture, the colour shows as bars) or **Stretch** (fills the window, may distort) |
-| **Colours** (panel) | one row per colour of the loaded file (the JSON's `colors`); editing a row recolours only the mesh parts that use it, live while the picker is dragged. A `.vat` sidecar supplies its palette through `VatPatternAssets`; a **textured** export (like the bundled fire) keeps sampling its texture, so only the palette of an untextured export is visible |
-| **Pattern** (panel) | one checkbox per authored version-12 layer (all ticked after a load) and a single **Palette row** selector (0 = authored, 1–3 = team/oil/reserve demo variants). The mask is per instance but the player applies one global mask/row, so a marking can be compared without editing the export |
+| **Colours** (panel) | one row per colour of the loaded file (the JSON's `colors`); editing a row recolours only the mesh parts that use it, live while the picker is dragged. A `.vat` sidecar supplies its palette through `VatPatternAssets` (patterns) or `VatInkAssets` (ink); a **textured** export (like the bundled fire) keeps sampling its texture, so only the palette of an untextured export is visible |
+| **Pattern** (panel) | one checkbox per authored version-12 layer (all ticked after a load) and a single **Palette row** selector (0 = authored, 1–3 = team/oil/reserve demo variants). The mask is per instance but the player applies one global mask/row, so a marking can be compared without editing the export. A version-16 **comic ink outline** (`pattern_ink.png` + `pattern.ink`) is drawn automatically from the export JSON or the `pattern.json` sidecar, on the same mask's own bit |
 | mouse wheel | zooms the drawing area (top-right corner shows the factor); over the parameter panel or the navigation bar it belongs to the UI — it scrolls the panel's form instead |
 | left-drag | pans the drawing area — the grabbed copy stays under the cursor at every zoom level. Only the instance grid moves: the FSM graph, the HUD, the panel and the navigation bar keep their place. A drag that starts on a widget or on a graph node belongs to the UI, and dragging the panel scrolls its form instead |
 | W A S D / arrow keys | pan |
@@ -160,7 +160,8 @@ the player's layout and blending logic do not depend on a window.
                                           # drag-pan arithmetic (ViewPan)
 ./gradlew :player:test -Panimesh.gl=true  # + VatPaletteGlTest, WheelRoutingGlTest,
                                           # MeshPlayerFsmGlTest, MeshPlayerPanGlTest,
-                                          # ScreenBackgroundGlTest and
+                                          # ScreenBackgroundGlTest, VatPatternGlTest,
+                                          # VatInkGlTest and
                                           # VatDiagnosticPatternGlTest (need a GPU, hidden window)
 ```
 
@@ -184,7 +185,10 @@ placement maths and the live-colour contract without a window. `VatDiagnosticPat
 quad that fills the viewport and reads the frame buffer back for the three diagnostic body-mask
 modes: **off** must leave every pixel untouched, **neutral** may only darken, and **owned** must
 paint the boosted team colour over the same mask — the only way to catch a uniform that is declared
-but never uploaded, which leaves the overlay invisible without any GL error.
+but never uploaded, which leaves the overlay invisible without any GL error. `VatInkGlTest` draws the
+version-16 comic outline from a synthetic distance/arc map: the stroke must paint the authored
+colour, the outline's mask bit must gate it per instance, a texel at the far end of the distance
+range must paint nothing, and a palette row must recolour a palette-indexed outline.
 All of them are **opt-in** so that a headless CI needs no display; GLFW also requires the OS main
 thread on macOS, so run them on Windows/Linux.
 

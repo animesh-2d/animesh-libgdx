@@ -17,6 +17,7 @@ import com.jb.rts.mesh.vat.VatFormat;
 import com.jb.rts.mesh.vat.VatInstancedMesh;
 import com.jb.rts.mesh.vat.VatMeshData;
 import com.jb.rts.mesh.vat.VatPoseBaker;
+import com.jb.rts.mesh.vat.VatInkAssets;
 import com.jb.rts.mesh.vat.VatPatternAssets;
 import com.jb.rts.mesh.vat.VatSkinBaker;
 import com.jb.rts.mesh.vat.VatVertexOffsetBaker;
@@ -77,6 +78,7 @@ public final class MeshClipLoader {
 
     private final Texture exportTexture;
     private final VatPatternAssets exportPattern;
+    private final VatInkAssets exportInk;
     private final MeshExport export;
     private final VatMeshData vatMesh;
     private final List<PlayerClip> clips;
@@ -96,6 +98,7 @@ public final class MeshClipLoader {
             VatFile.FileContent content = VatFile.loadAll(MeshFileResolver.handleFor(path));
             this.exportTexture = null;
             this.exportPattern = loadVatPattern(path);
+            this.exportInk = loadInk(patternSidecar(path));
             this.export = null;
             this.vatMesh = content.mesh();
             List<PlayerClip> result = new ArrayList<>();
@@ -105,6 +108,7 @@ public final class MeshClipLoader {
             }
             this.clips = result;
             attachPattern();
+            attachInk();
             Gdx.app.log("MeshClipLoader", "VAT file: " + vatMesh.vertexCount() + " vertices, "
                 + content.animations().size() + " clip(s)");
         } else {
@@ -124,10 +128,12 @@ public final class MeshClipLoader {
             convertExportToWorldYUp(loaded);
             this.exportTexture = loadExportTexture(path, loaded);
             this.exportPattern = loadExportPattern(path, loaded);
+            this.exportInk = loadInk(MeshFileResolver.handleFor(path));
             this.export = loaded;
             this.vatMesh = null;
             this.clips = buildClips(loaded, copies);
             attachPattern();
+            attachInk();
             Gdx.app.log("MeshClipLoader", loaded.skin != null
                 ? "JSON export: " + loaded.skin.boneCount() + " bone row(s), "
                     + loaded.skinClips.size() + " baked clip(s)"
@@ -161,14 +167,21 @@ public final class MeshClipLoader {
         return exportPattern;
     }
 
+    /** The export's comic ink assets, or {@code null} (owned by this loader). */
+    public VatInkAssets ink() {
+        return exportInk;
+    }
+
     /**
      * Palette used by the loaded file, or {@code null}. JSON exports expose their
      * {@link MeshExport#palette}; a {@code .vat} sidecar carries its palette through
-     * {@link VatPatternAssets#sourcePalette()}.
+     * {@link VatPatternAssets#sourcePalette()} (patterns) or {@link VatInkAssets#sourcePalette()}
+     * (ink).
      */
     public ColorPalette palette() {
         if (export != null) return export.palette;
-        return exportPattern != null ? exportPattern.sourcePalette() : null;
+        if (exportPattern != null) return exportPattern.sourcePalette();
+        return exportInk != null ? exportInk.sourcePalette() : null;
     }
 
     /** {@code [minX, minY, maxX, maxY]} of the loaded geometry. */
@@ -191,10 +204,11 @@ public final class MeshClipLoader {
         return path != null && path.toLowerCase(java.util.Locale.ROOT).endsWith(".vat");
     }
 
-    /** Releases the export texture and pattern assets; clip batches are freed by their owner. */
+    /** Releases the export texture and pattern/ink assets; clip batches are freed by their owner. */
     public void dispose() {
         if (exportTexture != null) exportTexture.dispose();
         if (exportPattern != null) exportPattern.dispose();
+        if (exportInk != null) exportInk.dispose();
     }
 
     // ------------------------------------------------------------------ texture
@@ -238,18 +252,49 @@ public final class MeshClipLoader {
      * binary file carries the UV stream; this sidecar carries layer metadata and the palette.
      */
     private static VatPatternAssets loadVatPattern(String path) {
+        FileHandle sidecar = patternSidecar(path);
+        if (sidecar == null) return null;
+        try {
+            return VatPatternAssets.load(sidecar);
+        } catch (RuntimeException ex) {
+            Gdx.app.error("MeshClipLoader", "Pattern sidecar '" + sidecar.name()
+                + "' could not be loaded (" + ex.getMessage() + ") - drawing without patterns.");
+            return null;
+        }
+    }
+
+    /** The existing {@code <mesh>.pattern.json} of a baked {@code .vat}, or {@code null}. */
+    private static FileHandle patternSidecar(String path) {
         FileHandle vat = MeshFileResolver.handleFor(path);
         String name = vat.name();
         String lower = name.toLowerCase(java.util.Locale.ROOT);
         String base = lower.endsWith(".vat")
             ? name.substring(0, name.length() - 4) : name;
         FileHandle sidecar = vat.parent().child(base + ".pattern.json");
-        if (!sidecar.exists()) return null;
+        return sidecar.exists() ? sidecar : null;
+    }
+
+    /**
+     * Loads the version-16 comic ink outline named by an export JSON (or by a
+     * {@code <mesh>.pattern.json} sidecar, which carries the same {@code pattern} block). A missing
+     * map never aborts the load: the mesh plays without the outline and the log names it.
+     *
+     * @param metadataJson the export JSON or pattern sidecar, or {@code null}
+     * @return the ink assets, or {@code null} when the document has no (active) outline
+     */
+    private static VatInkAssets loadInk(FileHandle metadataJson) {
+        if (metadataJson == null || !metadataJson.exists()) return null;
         try {
-            return VatPatternAssets.load(sidecar);
+            VatInkAssets ink = VatInkAssets.load(metadataJson);
+            if (ink != null && Gdx.app != null) {
+                Gdx.app.log("MeshClipLoader", "Ink: bit " + ink.info().bit() + ", "
+                    + ink.info().motif() + ", width " + ink.info().width() + ", map "
+                    + ink.map().getWidth() + "x" + ink.map().getHeight());
+            }
+            return ink;
         } catch (RuntimeException ex) {
-            Gdx.app.error("MeshClipLoader", "Pattern sidecar '" + sidecar.name()
-                + "' could not be loaded (" + ex.getMessage() + ") - drawing without patterns.");
+            Gdx.app.error("MeshClipLoader", "Ink outline of '" + metadataJson.name()
+                + "' could not be loaded (" + ex.getMessage() + ") - drawing without ink.");
             return null;
         }
     }
@@ -280,6 +325,21 @@ public final class MeshClipLoader {
             if (clip.group == null || !clip.group.meshData().hasPatternUvs()) continue;
             clip.group.setPatternAssets(exportPattern);
             clip.group.setDefaultPatternMask(allLayers);
+        }
+    }
+
+    /**
+     * Hands the shared comic ink assets to every batch whose mesh carries {@code a_patternUv}.
+     *
+     * <p>Runs after {@link #attachPattern()}: {@code setInkAssets} ORs the outline's stable bit
+     * into the batch's default mask, which {@code attachPattern()} would otherwise overwrite with
+     * the layer bits alone.</p>
+     */
+    private void attachInk() {
+        if (exportInk == null) return;
+        for (PlayerClip clip : clips) {
+            if (clip.group == null || !clip.group.meshData().hasPatternUvs()) continue;
+            clip.group.setInkAssets(exportInk);
         }
     }
 

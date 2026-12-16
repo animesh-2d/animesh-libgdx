@@ -93,11 +93,14 @@ public final class AnimationBlend implements Disposable {
                 fromClip.animation(), toClip.animation(), w);
             group = new VatInstancedMesh(fromClip.meshData(), blended,
                 Math.max(1, fromClip.maxInstances()), fromClip.texture());
-            // A blended batch is a new VatInstancedMesh and starts without pattern assets
+            // A blended batch is a new VatInstancedMesh and starts without pattern/ink assets
             // (VatInstancedMesh only owns its own textures). The layer mask/row are applied by
-            // the screen every frame, but the atlas/flow/palette bindings must be inherited here.
+            // the screen every frame, but the atlas/flow/palette/ink bindings must be inherited.
             if (fromClip.hasPattern()) {
                 group.setPatternAssets(fromClip.patternAssets());
+            }
+            if (fromClip.hasInk()) {
+                group.setInkAssets(fromClip.inkAssets());
             }
             if (Gdx.app != null) {
                 Gdx.app.log("AnimationBlend", "Blending '" + fromClip.animation().name() + "' -> '"

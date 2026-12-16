@@ -386,6 +386,49 @@ mask restricts the lattice** for both an RGBA mask and the editor's 8-bit graysc
 `VatDiagnosticPatternGlTest` (procedural mask only).
 
 
+## 3f. Comic ink outlines (version 16)
+
+The authored **ink edge set** — the outline the artist paints on the mesh in the editor — is baked
+into one distance/arc map and drawn by the same fragment stage that paints the patterns. It shares
+the `a_patternUv` space (so an ink-only document still needs that one stream) but nothing else:
+its own uniforms, its own palette and its own texture units.
+
+| Layer | Where it lives |
+|---|---|
+| map | `pattern_ink.png` — RGBA8 in pattern UV space: `R:G` = 16-bit **distance** to the tapered ribbon outline (mesh units, normalised by `ink.distanceRange`), `B:A` = 16-bit **along-stroke arc length** (normalised by `ink.arcRange`) |
+| metadata | `InkSetInfo` (parsed from `pattern.ink` of JSON v16 or the `.pattern.json` sidecar): `bit`, `enabled`, `width`, `feather`, `taperEnds`, `taperLength`, `opacity`, `color`/`paletteIndex`, `motif`, `motifRepeatLength`, `mapSize`, the two decode ranges |
+| assets | `VatInkAssets`: map texture (unit **9**, **linear** filtering) + 256-wide × N-row ink palette (unit **10**, nearest) |
+| instance selection | the outline's **stable bit** of the same 32-bit `a_instancePatternMask` used by the layers |
+
+```java
+VatInkAssets ink = VatInkAssets.load(Gdx.files.internal("meshes/unit.pattern.json"));
+batch.setInkAssets(ink);              // ORs the ink bit into the default mask; null = off
+ink.updatePalette(teamPalette);       // palette-indexed colour, no re-bake
+```
+
+- A fragment is inked where `decode16(map.rg) * distanceRange <= halfWidth`
+  (`halfWidth = width / 2`); `feather` is the `smoothstep` band around that edge. The map is baked
+  with a **gutter** around every island, so the outer silhouette stroke keeps its full width across
+  the triangle border instead of being clipped there.
+- `motif` (`solid`, `dash`, `stitch`) is derived from the arc length:
+  `phase = fract(along / motifRepeatLength)`, dash = `step(0.5, phase)`, stitch =
+  `0.5 + 0.5·sin(2π·phase)`. Changing the repeat is one uniform — never a re-bake.
+- `paletteIndex >= 0` samples the **ink palette** with the instance's palette row, so a faction
+  outline needs only `updatePalette(row, palette)`. Otherwise the authored `color` is used.
+- `VatInkAssets.load` returns `null` when the block is missing or disabled (`InkSetInfo.active()`
+  is false), so a game pays nothing for a document without ink. A declared map that is missing
+  throws instead of silently drawing no outline.
+- The map is sampled with **linear** filtering: its channels are continuous 16-bit fields, not
+  indices, so interpolation is what keeps a 2-pixel outline smooth when zoomed out.
+
+Guarded by `InkSetInfoTest` (block parsing, clamping, `active()`/`maskBit()`/`motifCode()`),
+`VatShadersTest#shaderImplementsTheVersion16InkContract` (samplers, decode, mask bit, compositing)
+and the opt-in GL test `VatInkGlTest` (`./gradlew :player:test -Panimesh.gl=true`): a real shader
+paints the stroke, the mask bit gates it per instance, a far-distance texel paints nothing and a
+palette row recolours a palette-indexed outline.
+
+
+
 ## 4. Vertex shader (`VatShaders`)
 
 The GLSL itself lives in two resources **inside the jar** —
