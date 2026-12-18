@@ -102,6 +102,11 @@ public final class AnimationBlend implements Disposable {
             if (fromClip.hasInk()) {
                 group.setInkAssets(fromClip.inkAssets());
             }
+            // The drying-rim edge set is its own asset (map + palette), so a blended batch has to
+            // inherit it too — otherwise the rim (and its colour-edge bleed) would vanish mid-fade.
+            if (fromClip.hasRim()) {
+                group.setRimAssets(fromClip.rimAssets());
+            }
             // The wash is pure uniform state, so a blended batch only has to inherit the values.
             if (fromClip.hasWatercolor()) {
                 group.setWatercolor(fromClip.watercolor());

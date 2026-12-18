@@ -41,6 +41,14 @@ public final class PatternSetInfo {
      * {@link WatercolorInfo#fromExport(JsonValue)} is the entry point for a watercolor-only export.
      */
     private final WatercolorInfo watercolor;
+    /**
+     * Independent drying-rim edge set of the watercolor wash ({@code pattern.rim}), or {@code null}
+     * while the document has none (the shader then keeps sampling the ink map for the rim). Kept
+     * here for the same reason as {@link #watercolor}: a loader that already parses the pattern
+     * block sees it; {@link RimSetInfo#fromExport(JsonValue)} is the entry point for a rim-only
+     * export, and {@link com.jb.rts.mesh.vat.VatRimAssets} turns it into GL resources.
+     */
+    private final RimSetInfo rim;
 
     /**
      * Creates a validated set.
@@ -94,6 +102,22 @@ public final class PatternSetInfo {
                           int version, int flowSize,
                           PatternFlowAtlas flowAtlas, PatternFlowAtlas flowCoordAtlas,
                           WatercolorInfo watercolor) {
+        this(maskSize, worldSpan, atlasSize, atlasFile, layers, flowFields, version, flowSize,
+            flowAtlas, flowCoordAtlas, watercolor, null);
+    }
+
+    /**
+     * Full form including the optional watercolor wash and its independent drying-rim edge set
+     * ({@code pattern.rim}, same release as the wash).
+     *
+     * @param watercolor the wash of the same document, or {@code null}
+     * @param rim        the rim edge set of the wash, or {@code null}
+     */
+    public PatternSetInfo(int maskSize, float worldSpan, int atlasSize, String atlasFile,
+                          PatternLayerInfo[] layers, PatternFlowInfo[] flowFields,
+                          int version, int flowSize,
+                          PatternFlowAtlas flowAtlas, PatternFlowAtlas flowCoordAtlas,
+                          WatercolorInfo watercolor, RimSetInfo rim) {
         if (maskSize < 16 || maskSize > 4096) {
             throw new IllegalArgumentException("maskSize must be 16..4096, was " + maskSize);
         }
@@ -145,6 +169,7 @@ public final class PatternSetInfo {
         this.flowAtlas = flowAtlas;
         this.flowCoordAtlas = flowCoordAtlas;
         this.watercolor = watercolor;
+        this.rim = rim;
 
         // A skeleton layer samples its flow map; a missing field would otherwise sample the
         // neutral fallback and silently paint a different marking. Planar layers do not use the
@@ -203,7 +228,8 @@ public final class PatternSetInfo {
             node.getInt("flowSize", 0),
             PatternFlowAtlas.fromJson(node.get("flowAtlas")),
             PatternFlowAtlas.fromJson(node.get("flowCoordAtlas")),
-            WatercolorInfo.fromJson(node.get("watercolor")));
+            WatercolorInfo.fromJson(node.get("watercolor")),
+            RimSetInfo.fromJson(node.get("rim")));
     }
 
     /** Square edge of every coverage mask. */
@@ -288,6 +314,15 @@ public final class PatternSetInfo {
      */
     public WatercolorInfo watercolor() {
         return watercolor;
+    }
+
+    /**
+     * Independent drying-rim edge set of the wash ({@code pattern.rim}), or {@code null}. Hand it
+     * to {@link com.jb.rts.mesh.vat.VatRimAssets} (the rim map is a separate texture, so the wash
+     * does not need the ink outline to show a drying rim).
+     */
+    public RimSetInfo rim() {
+        return rim;
     }
 
     /** Layer with the stable instance bit, or {@code null}. */

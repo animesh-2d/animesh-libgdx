@@ -197,10 +197,20 @@ batch.setWatercolor(null);   // switch the pass off again
   any mesh can be washed — pattern layers and ink are optional.
 * `u_wcStrength = 0` (also the GL default for an unset uniform) skips every noise sample, so a
   document without the block pays one comparison per fragment.
-* The coffee-stain drying rim only draws while an ink map is bound (`u_hasInk`, `u_inkMap`,
-  `u_inkDistanceRange`); without ink the pools still paint.
-* `MeshClipLoader` applies the block automatically (export JSON or sidecar; a malformed block logs
-  and draws unwashed) and `AnimationBlend` inherits it on a blended batch.
+* The coffee-stain drying rim follows the **rim edge set** (`pattern.rim`, `RimSetInfo` +
+  `VatRimAssets`, map on texture unit 12, palette on 13): its own distance map over the colour-region
+  boundaries, object outlines or a copy of the ink lines, so a rim needs **no ink outline**. Upload
+  it with `batch.setRimAssets(VatRimAssets.load(...))`; without it the rim falls back to the ink map
+  (`u_hasInk`, `u_inkMap`, `u_inkDistanceRange`) and without either the pools still paint.
+  `u_rimHalfWidth` is the rim's offset from its edges, `u_rimFeather` softens that inner boundary.
+* **Colour-edge wet bleed** (`u_wcBleedEdges`, default on): inside the authored bleed band the wash
+  mixes toward the neighbouring region's colour — the rim map's `B` channel names the palette index,
+  `A` the band strength — so colours actually run across an object's colour edge (`u_wcBleed` alone
+  is only a noise domain warp). Needs the rim assets; rows of the rim palette recolour it per team.
+* `MeshClipLoader` applies the block (and the rim assets) automatically (export JSON or sidecar; a
+  malformed block logs and draws unwashed) and `AnimationBlend` inherits both on a blended batch.
+* `VatRimAssets` is yours to dispose (one instance serves every batch of the export), like
+  `VatInkAssets`.
 
 
 
@@ -241,6 +251,7 @@ to the first.
 | the model `Texture` passed to the constructor | **you** — one picture serves every batch of the export |
 | `VatPatternAssets` (atlas, masks, flow coordinates + directions, palette) | **you** — `dispose()`; one instance serves every batch of the export |
 | `VatInkAssets` (ink distance/arc map + ink palette) | **you** — `dispose()`; one instance serves every batch of the export |
+| `VatRimAssets` (watercolor drying-rim distance map + rim palette, units 12/13) | **you** — `dispose()`; one instance serves every batch of the export |
 | `MeshExport`, `VatMeshData`, `VatAnimationData`, `PatternSetInfo`, `InkSetInfo` | nobody — plain Java data, garbage collected |
 
 Never create these objects inside `render()`: bake and upload once, then only call
@@ -252,7 +263,7 @@ Never create these objects inside `render()`: bake and upload once, then only ca
 |---------|---------|
 | `com.jb.rts.mesh` | `MetricUnit` — the export's `measurement` unit (mm/cm/m/km ⇄ metres) |
 | `com.jb.rts.mesh.blend` | export loading (`MeshExportLoader`, `SkinExportParser`), the model (`MeshExport`, `BlendableMesh`, `ColorPalette`, `MeshSkin`, `MeshSkinClip`), the classic CPU pose blenders (`MeshBlender`, `MeshBlenderGroup`, `InstancedMeshBlenderGroup`) and animation control (`MeshAnimationClip`, `MeshBlendAnimator`, `UnitEntityBehaviour`) |
-| `com.jb.rts.mesh.vat` | the GPU pipeline: `VatFormat`, `VatMeshData`, `VatAnimationData`, `VatSkinBaker`, `VatPoseBaker`, `VatVertexOffsetBaker`, `VatAnimationBlender`, `VatInstancedMesh`, `VatPatternAssets`, `VatInkAssets`, `VatFile` (+ the textures `VatBoneTexture`, `VatFrameColorTexture`, `VatStepTexture`, `VatFrameStepTexture`) |
+| `com.jb.rts.mesh.vat` | the GPU pipeline: `VatFormat`, `VatMeshData`, `VatAnimationData`, `VatSkinBaker`, `VatPoseBaker`, `VatVertexOffsetBaker`, `VatAnimationBlender`, `VatInstancedMesh`, `VatPatternAssets`, `VatInkAssets`, `VatRimAssets`, `VatFile` (+ the textures `VatBoneTexture`, `VatFrameColorTexture`, `VatStepTexture`, `VatFrameStepTexture`) |
 | `com.jb.rts.mesh.pattern` | version-12/16 pattern metadata: `PatternSetInfo`, `PatternLayerInfo`, `PatternFlowInfo`, `PatternBlend`, `InkSetInfo` (no GL types, safe in a headless loader) |
 
 The GLSL is **not** a Java string: it lives in `src/main/resources/com/jb/rts/mesh/vat/vat.vert`

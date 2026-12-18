@@ -11,15 +11,16 @@ import com.badlogic.gdx.utils.JsonValue;
  *
  * <pre>
  * "watercolor": { "enabled": true, "strength": 0.55, "scale": 0.75,
- *                 "bleed": 0.4, "edgeDarken": 0.5, "edgeWidth": 0.1 }
+ *                 "bleed": 0.4, "edgeDarken": 0.5, "edgeWidth": 0.1, "bleedEdges": true }
  * </pre>
  *
  * <p>Hand the parsed value to
  * {@link com.jb.rts.mesh.vat.VatInstancedMesh#setWatercolor(WatercolorInfo)}, which uploads the
- * five {@code u_wc*} uniforms. Values are clamped exactly like the editor's {@code WatercolorSet},
+ * {@code u_wc*} uniforms. Values are clamped exactly like the editor's {@code WatercolorSet},
  * so a hand-written or older document can never produce an undefined shader input. The pass
  * samples the bind-pose position, so it works on every mesh — pattern layers and a comic ink map
- * are <b>not</b> required (only the optional drying rim needs the ink map).</p>
+ * are <b>not</b> required (the optional drying rim follows the rim edge set, or the ink map while
+ * the document has no rim set).</p>
  *
  * @param enabled    master switch; {@code false} leaves the wash off even with a strength set
  * @param strength   {@code u_wcStrength}: master blend, {@code 0} = off, {@code 0.45..0.65} a
@@ -27,15 +28,18 @@ import com.badlogic.gdx.utils.JsonValue;
  * @param scale      {@code u_wcScale}: cloud frequency in mesh units (lower = larger pools)
  * @param bleed      {@code u_wcBleed}: domain-warp strength of the wet-on-wet pigment bleeding
  * @param edgeDarken {@code u_wcEdgeDarken}: coffee-stain drying rim intensity ({@code 0} = off)
- * @param edgeWidth  {@code u_wcEdgeWidth}: width of that rim in mesh units, measured <b>outward
- *                   from the ink stroke edge</b> ({@code u_inkHalfWidth}) — it is drawn next to the
- *                   ink line, so it needs a distance map whose {@code distanceRange} covers
- *                   {@code halfWidth + edgeWidth} (the mesheditor bakes that range while the wash
- *                   is active). A rim is a visible band on screen only when it is a share of the
- *                   mesh: roughly 0.5–2 % of the model's size
+ * @param edgeWidth  {@code u_wcEdgeWidth}: width of that rim in mesh units — measured outward
+ *                   from the rim edge set's edges ({@code u_rimHalfWidth}), or from the ink stroke
+ *                   edge ({@code u_inkHalfWidth}) on the ink fallback. The map has to encode that
+ *                   far (the mesheditor bakes the range while the wash is active). A rim is a
+ *                   visible band only when it is a share of the mesh: roughly 0.5–2 % of its size
+ * @param bleedEdges {@code u_wcBleedEdges}: wet-on-wet <b>colour edge bleed</b> — the wash takes
+ *                   on the colour of the region across the nearest rim edge (the rim map's
+ *                   {@code B:A} channels: neighbour palette index + band strength). Needs rim
+ *                   assets ({@link com.jb.rts.mesh.vat.VatRimAssets}); without them it is a no-op
  */
 public record WatercolorInfo(boolean enabled, float strength, float scale, float bleed,
-                             float edgeDarken, float edgeWidth) {
+                             float edgeDarken, float edgeWidth, boolean bleedEdges) {
 
     /** Recommended master blend of a natural wash (the editor's default). */
     public static final float DEFAULT_STRENGTH = 0.55f;
@@ -43,6 +47,17 @@ public record WatercolorInfo(boolean enabled, float strength, float scale, float
     public static final float DEFAULT_BLEED = 0.40f;
     public static final float DEFAULT_EDGE_DARKEN = 0.50f;
     public static final float DEFAULT_EDGE_WIDTH = 0.10f;
+    /** Colour-edge bleed is on by default (the editor's default too). */
+    public static final boolean DEFAULT_BLEED_EDGES = true;
+
+    /**
+     * The pre-bleed form: colour-edge bleed on ({@link #DEFAULT_BLEED_EDGES}), so existing call
+     * sites keep compiling and documenting the same look.
+     */
+    public WatercolorInfo(boolean enabled, float strength, float scale, float bleed,
+                          float edgeDarken, float edgeWidth) {
+        this(enabled, strength, scale, bleed, edgeDarken, edgeWidth, DEFAULT_BLEED_EDGES);
+    }
 
     /** Same limits the editor's {@code WatercolorSet} clamps to. */
     public static final float MIN_STRENGTH = 0f;
@@ -69,7 +84,7 @@ public record WatercolorInfo(boolean enabled, float strength, float scale, float
     /** The recommended values, switched on. */
     public static WatercolorInfo recommended() {
         return new WatercolorInfo(true, DEFAULT_STRENGTH, DEFAULT_SCALE, DEFAULT_BLEED,
-            DEFAULT_EDGE_DARKEN, DEFAULT_EDGE_WIDTH);
+            DEFAULT_EDGE_DARKEN, DEFAULT_EDGE_WIDTH, DEFAULT_BLEED_EDGES);
     }
 
     /**
@@ -87,7 +102,8 @@ public record WatercolorInfo(boolean enabled, float strength, float scale, float
             node.getFloat("scale", DEFAULT_SCALE),
             node.getFloat("bleed", DEFAULT_BLEED),
             node.getFloat("edgeDarken", DEFAULT_EDGE_DARKEN),
-            node.getFloat("edgeWidth", DEFAULT_EDGE_WIDTH));
+            node.getFloat("edgeWidth", DEFAULT_EDGE_WIDTH),
+            node.getBoolean("bleedEdges", DEFAULT_BLEED_EDGES));
     }
 
     /**
@@ -121,6 +137,7 @@ public record WatercolorInfo(boolean enabled, float strength, float scale, float
     @Override
     public String toString() {
         return "WatercolorInfo{active=" + active() + ", strength " + strength + ", scale " + scale
-            + ", bleed " + bleed + ", edge " + edgeDarken + "/" + edgeWidth + '}';
+            + ", bleed " + bleed + ", bleedEdges " + bleedEdges + ", edge " + edgeDarken + "/"
+            + edgeWidth + '}';
     }
 }

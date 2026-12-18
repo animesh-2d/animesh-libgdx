@@ -20,6 +20,7 @@ import com.jb.rts.mesh.vat.VatMeshData;
 import com.jb.rts.mesh.vat.VatPoseBaker;
 import com.jb.rts.mesh.vat.VatInkAssets;
 import com.jb.rts.mesh.vat.VatPatternAssets;
+import com.jb.rts.mesh.vat.VatRimAssets;
 import com.jb.rts.mesh.vat.VatSkinBaker;
 import com.jb.rts.mesh.vat.VatVertexOffsetBaker;
 import com.badlogic.gdx.utils.JsonReader;
@@ -82,6 +83,7 @@ public final class MeshClipLoader {
     private final VatPatternAssets exportPattern;
     private final VatInkAssets exportInk;
     private final WatercolorInfo exportWatercolor;
+    private final VatRimAssets exportRim;
     private final MeshExport export;
     private final VatMeshData vatMesh;
     private final List<PlayerClip> clips;
@@ -103,6 +105,7 @@ public final class MeshClipLoader {
             this.exportPattern = loadVatPattern(path);
             this.exportInk = loadInk(patternSidecar(path));
             this.exportWatercolor = loadWatercolor(patternSidecar(path));
+            this.exportRim = loadRim(patternSidecar(path));
             this.export = null;
             this.vatMesh = content.mesh();
             List<PlayerClip> result = new ArrayList<>();
@@ -114,6 +117,7 @@ public final class MeshClipLoader {
             attachPattern();
             attachInk();
             attachWatercolor();
+            attachRim();
             Gdx.app.log("MeshClipLoader", "VAT file: " + vatMesh.vertexCount() + " vertices, "
                 + content.animations().size() + " clip(s)");
         } else {
@@ -135,12 +139,14 @@ public final class MeshClipLoader {
             this.exportPattern = loadExportPattern(path, loaded);
             this.exportInk = loadInk(MeshFileResolver.handleFor(path));
             this.exportWatercolor = loadWatercolor(MeshFileResolver.handleFor(path));
+            this.exportRim = loadRim(MeshFileResolver.handleFor(path));
             this.export = loaded;
             this.vatMesh = null;
             this.clips = buildClips(loaded, copies);
             attachPattern();
             attachInk();
             attachWatercolor();
+            attachRim();
             Gdx.app.log("MeshClipLoader", loaded.skin != null
                 ? "JSON export: " + loaded.skin.boneCount() + " bone row(s), "
                     + loaded.skinClips.size() + " baked clip(s)"
@@ -184,6 +190,11 @@ public final class MeshClipLoader {
         return exportWatercolor;
     }
 
+    /** The export's drying-rim assets, or {@code null} when the document has no rim edge set. */
+    public VatRimAssets rim() {
+        return exportRim;
+    }
+
     /**
      * Palette used by the loaded file, or {@code null}. JSON exports expose their
      * {@link MeshExport#palette}; a {@code .vat} sidecar carries its palette through
@@ -193,7 +204,8 @@ public final class MeshClipLoader {
     public ColorPalette palette() {
         if (export != null) return export.palette;
         if (exportPattern != null) return exportPattern.sourcePalette();
-        return exportInk != null ? exportInk.sourcePalette() : null;
+        if (exportInk != null) return exportInk.sourcePalette();
+        return exportRim != null ? exportRim.sourcePalette() : null;
     }
 
     /** {@code [minX, minY, maxX, maxY]} of the loaded geometry. */
@@ -216,11 +228,12 @@ public final class MeshClipLoader {
         return path != null && path.toLowerCase(java.util.Locale.ROOT).endsWith(".vat");
     }
 
-    /** Releases the export texture and pattern/ink assets; clip batches are freed by their owner. */
+    /** Releases the export texture and pattern/ink/rim assets; clip batches are freed by their owner. */
     public void dispose() {
         if (exportTexture != null) exportTexture.dispose();
         if (exportPattern != null) exportPattern.dispose();
         if (exportInk != null) exportInk.dispose();
+        if (exportRim != null) exportRim.dispose();
     }
 
     // ------------------------------------------------------------------ texture
@@ -388,6 +401,40 @@ public final class MeshClipLoader {
         for (PlayerClip clip : clips) {
             if (clip.group == null) continue;
             clip.group.setWatercolor(exportWatercolor);
+        }
+    }
+
+    /**
+     * Loads the optional drying-rim edge set ({@code pattern.rim} + {@code pattern_rim.png}) from an
+     * export JSON or a {@code <mesh>.pattern.json} sidecar. A missing map never aborts the load: the
+     * wash then keeps drawing its rim from the ink map (or without a rim) and the log names it.
+     */
+    private static VatRimAssets loadRim(FileHandle metadataJson) {
+        if (metadataJson == null || !metadataJson.exists()) return null;
+        try {
+            VatRimAssets rim = VatRimAssets.load(metadataJson);
+            if (rim != null && Gdx.app != null) {
+                Gdx.app.log("MeshClipLoader", "Rim: " + rim.info().preset() + ", width "
+                    + rim.info().width() + ", map " + rim.map().getWidth() + "x"
+                    + rim.map().getHeight());
+            }
+            return rim;
+        } catch (RuntimeException ex) {
+            Gdx.app.error("MeshClipLoader", "Rim edge set of '" + metadataJson.name()
+                + "' could not be loaded (" + ex.getMessage() + ") - drawing without a rim map.");
+            return null;
+        }
+    }
+
+    /**
+     * Hands the shared rim assets to every batch whose mesh carries {@code a_patternUv}; the rim map
+     * is sampled in pattern UV space like the ink and pattern passes.
+     */
+    private void attachRim() {
+        if (exportRim == null) return;
+        for (PlayerClip clip : clips) {
+            if (clip.group == null || !clip.group.meshData().hasPatternUvs()) continue;
+            clip.group.setRimAssets(exportRim);
         }
     }
 

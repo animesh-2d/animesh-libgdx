@@ -439,10 +439,10 @@ so the clouds bend with the skinning and no export needs a new stream.
 
 | Item | Where it lives |
 |---|---|
-| metadata | `WatercolorInfo` (parsed from `pattern.watercolor` of a JSON export or the `.pattern.json` sidecar): `enabled`, `strength`, `scale`, `bleed`, `edgeDarken`, `edgeWidth` |
-| uniforms | `u_wcStrength`, `u_wcScale`, `u_wcBleed`, `u_wcEdgeDarken`, `u_wcEdgeWidth` (`VatShaders.UNIFORM_WC_*`) |
+| metadata | `WatercolorInfo` (parsed from `pattern.watercolor` of a JSON export or the `.pattern.json` sidecar): `enabled`, `strength`, `scale`, `bleed`, `edgeDarken`, `edgeWidth`, `bleedEdges` |
+| uniforms | `u_wcStrength`, `u_wcScale`, `u_wcBleed`, `u_wcBleedEdges`, `u_wcEdgeDarken`, `u_wcEdgeWidth` (`VatShaders.UNIFORM_WC_*`) |
 | pass order | base → pattern layers → **watercolor** → comic ink |
-| optional input | the ink distance map (`u_hasInk`, `u_inkMap`, `u_inkDistanceRange`) drives the coffee-stain drying rim |
+| optional input | the **rim edge set** (§3h: `u_hasRim`, `u_rimMap`, `u_rimPalette`, `u_rimDistanceRange`, `u_rimHalfWidth`, `u_rimFeather`) drives the coffee-stain drying rim **and** the colour-edge bleed; without it the ink distance map (`u_hasInk`, `u_inkMap`, `u_inkDistanceRange`) drives the rim only |
 
 ```java
 WatercolorInfo wash = WatercolorInfo.fromExport(new JsonReader().parse(
@@ -452,21 +452,31 @@ batch.setWatercolor(wash);            // null / disabled = off, u_wcStrength = 0
 
 - `u_wcStrength = 0` (the GL default for an unset uniform) makes `applyWatercolor` return the base
   colour, so a document without the block costs one comparison per fragment.
-- Recommended values: `strength 0.55`, `scale 0.75`, `bleed 0.40`, `edgeDarken 0.50`. `scale` and
-  `edgeWidth` are **mesh units**; the other three are `0..1` fractions. `WatercolorInfo` clamps
-  every value (and falls back to the default for NaN/infinite input), so a hand-written document
-  cannot feed the shader an undefined number.
-- The drying rim only draws while an ink map is bound (`u_hasInk`), i.e. it needs a document with
-  ink edges. Without ink the wash still paints the pools.
-- **The rim is measured outward from the ink stroke edge** (`u_inkHalfWidth`), because the ink
-  outline is composited *over* the wash: a rim measured from the stroke centre line is hidden
-  underneath the line. `u_wcEdgeWidth` is therefore the width of the visible band next to the
-  line, in mesh units — size it to the model (≈1 % of the mesh, 0.5–2 % looks natural; 0.5–2
-  units is right for a 30–100 unit mesh, tens of units for a 1500-unit creature).
-- The rim can only reach as far as the ink distance map encodes: `u_inkDistanceRange` has to cover
-  `u_inkHalfWidth + u_wcEdgeWidth`, otherwise the band is clamped to the map's "far" value and
-  never shows. The mesheditor's `InkMapBaker` bakes that range while the wash is active (the
-  range shrinks back when the wash is switched off, keeping the 16-bit precision for the stroke).
+- Recommended values: `strength 0.55`, `scale 0.75`, `bleed 0.40`, `edgeDarken 0.50`,
+  `bleedEdges true`. `scale` and `edgeWidth` are **mesh units**; `strength`, `bleed` and
+  `edgeDarken` are `0..1` fractions. `WatercolorInfo` clamps every value (and falls back to the
+  default for NaN/infinite input), so a hand-written document cannot feed the shader an undefined
+  number.
+- **`u_wcBleed` is a domain warp, not a colour transport**: it warps the *noise field* (where the
+  pigment pools), so it never mixes colours across an object's colour boundary. Moving colour across
+  a colour edge is the separate **colour-edge bleed** below (`u_wcBleedEdges`).
+- The drying rim draws while a **rim edge set** is bound (`u_hasRim`, §3h) — its own distance map
+  follows the colour-region boundaries, the object outlines or a copy of the ink lines, so a rim
+  needs **no ink outline**. Only while no rim set exists does the rim fall back to the ink map
+  (`u_hasInk`, `u_inkMap`, `u_inkDistanceRange`), which is what pre-rim exports relied on. With
+  neither map the rim stays off and the wash still paints its pools.
+- **With the ink fallback the rim is measured outward from the ink stroke edge** (`u_inkHalfWidth`),
+  because the ink outline is composited *over* the wash: a rim measured from the stroke centre line
+  is hidden underneath the line. With a rim edge set the rim starts at `u_rimHalfWidth` (half the
+  authored offset) and `u_rimFeather` softens that inner boundary. Either way `u_wcEdgeWidth` is
+  the width of the visible band, in mesh units — size it to the model (≈1 % of the mesh, 0.5–2 %
+  looks natural; 0.5–2 units is right for a 30–100 unit mesh, tens of units for a 1500-unit
+  creature).
+- The rim can only reach as far as its distance map encodes: `u_rimDistanceRange` (or
+  `u_inkDistanceRange` on the fallback) has to cover `halfWidth + u_wcEdgeWidth`, otherwise the
+  band is clamped to the map's "far" value and never shows. The mesheditor's `InkMapBaker` bakes
+  that range while the wash is active (the range shrinks back when the wash is switched off,
+  keeping the 16-bit precision for the stroke).
 - `setWatercolor` writes all five uniforms even when switching the pass off, so a manual uniform
   edit never leaks into the next document.
 - The player wires it automatically: `MeshClipLoader` parses `pattern.watercolor` (export JSON or
@@ -478,6 +488,57 @@ batch.setWatercolor(wash);            // null / disabled = off, u_wcStrength = 0
 Guarded by `WatercolorInfoTest` (parsing, clamping, `active()`, `PatternSetInfo#watercolor()`) and
 `VatShadersTest#shaderImplementsTheVersion19WatercolorContract` (uniform names, the `<= 0.001`
 no-op gate, and the pass order between the pattern loop and the ink outline).
+
+
+## 3h. Drying-rim edge set (`pattern.rim`)
+
+The coffee-stain rim of the wash used to be a property of the comic ink line: it sampled the ink
+distance map, so a document without ink showed no rim at all. The rim now owns an **independent
+edge set** with its own distance map — same pattern UV space, same baking rules, **no instance
+mask bit** (it rides the wash, which is a per-batch uniform block).
+
+| Item | Where it lives |
+|---|---|
+| metadata | `RimSetInfo` (parsed from `pattern.rim` of a JSON export or the `.pattern.json` sidecar): `enabled`, `preset`, `width`, `feather`, `mapFile`, `mapSize`, `distanceRange` |
+| map | `pattern_rim.png` — RGBA8 in pattern UV space: `R:G` = 16-bit **distance** to the rim edge set (mesh units, normalised by `rim.distanceRange`); `B` = palette index of the region across the nearest rim edge, `A` = bleed band strength (`255` at the edge, `0` outside the authored band or where there is no second region) |
+| uniforms | `u_hasRim`, `u_rimMap`, `u_rimPalette`, `u_rimPaletteRows`, `u_rimDistanceRange`, `u_rimHalfWidth`, `u_rimFeather` (`VatShaders.UNIFORM_RIM_*`) |
+| assets | `VatRimAssets`: map texture on unit **12** (linear filtering) + 256-wide × N-row palette on unit **13** (nearest), rows via `updatePalette(row, ColorPalette)` |
+
+```java
+RimSetInfo rim = RimSetInfo.fromExport(new JsonReader().parse(
+    Gdx.files.internal("meshes/unit.animesh.export.json")));
+VatRimAssets rimAssets = VatRimAssets.load(Gdx.files.internal("meshes/unit.pattern.json"));
+batch.setRimAssets(rimAssets);   // null = back to the ink fallback
+rimAssets.dispose();
+```
+
+- The rim is drawn from `u_rimHalfWidth` (half the authored offset) outwards; `u_wcEdgeWidth`
+  (mesh units) is the visible band width and `u_rimFeather` softens the inner boundary.
+- **Colour-edge wet bleed** (`u_wcBleedEdges`, default on): inside the authored bleed band the wash
+  mixes toward the *other* region's colour, looked up in the rim palette by the map's `B` channel
+  (`rimPaletteColor(texel.b * 255)`), weighted by the `A` band strength, `u_wcBleed` and a wash-noise
+  mask so the smear breaks into tongues. Because `B` is a palette index and the palette has rows per
+  instance, a team/faction recolour reaches the bleed without re-baking the map — and it is the only
+  way colour crosses an object's colour edge: a forward fragment shader cannot see its neighbour.
+  The band width (mesh units) is authored in the mesheditor (*Watercolor* tab, *Bleed band*) and
+  baked into `A`, so the runtime needs no length uniform for it.
+- **The rim edge set is authored in the mesheditor** (the *Watercolor* tab): a preset fills it from
+  the colour-region boundaries (`COLOR_REGIONS`: each object's outline plus the internal edges where
+  the painted colour changes), from the object outlines / outer silhouette / all triangle edges, or
+  *Copy from ink lines* seeds it from the comic ink outline. Afterwards it is an ordinary edge set
+  and is edited with the same brush as the ink set.
+- The map's `distanceRange` covers `halfWidth + 1.45 * edgeWidth` while the wash is active, so the
+  widest noisy rim is real distance data, not the map's "far" clamp.
+- `VatRimAssets.load` returns `null` when the block is missing or disabled (`RimSetInfo.active()` is
+  false), so a game pays nothing for a document without a rim set. A missing map fails loudly
+  instead of drawing nothing. `MeshClipLoader` wires it automatically (export JSON or sidecar).
+- **Backwards compatible**: a document without `pattern.rim` keeps its ink-backed rim — the shader
+  branches on `u_hasRim` first and falls back to `u_hasInk`. Exports keep version 16: the block is
+  additive and optional, like `pattern.watercolor`.
+
+Guarded by `RimSetInfoTest` (parsing, clamping, `active()`, `halfWidth()`,
+`PatternSetInfo#rim()`) and `VatShadersTest#shaderImplementsTheDryingRimEdgeSetContract` (samplers,
+uniforms, decode, the `u_hasRim` branch, the `u_wcBleedEdges` bleed and the ink fallback).
 
 
 ## 4. Vertex shader (`VatShaders`)

@@ -36,6 +36,21 @@ class WatercolorInfoTest {
         assertEquals(0.3f, info.bleed(), 1e-6f);
         assertEquals(0.45f, info.edgeDarken(), 1e-6f);
         assertEquals(0.12f, info.edgeWidth(), 1e-6f);
+        assertTrue(info.bleedEdges(),
+            "an older document without the key keeps the colour-edge bleed on");
+    }
+
+    @Test
+    void theColourEdgeBleedToggleIsParsed() {
+        WatercolorInfo off = WatercolorInfo.fromExport(new JsonReader().parse(
+            "{\"pattern\":{\"watercolor\":{\"enabled\":true,\"bleedEdges\":false}}}"));
+        assertFalse(off.bleedEdges());
+        assertTrue(off.active(), "the toggle does not switch the wash off");
+
+        assertFalse(new WatercolorInfo(true, 0.6f, 0.75f, 0.4f, 0.5f, 0.1f, false).bleedEdges());
+        assertTrue(new WatercolorInfo(true, 0.6f, 0.75f, 0.4f, 0.5f, 0.1f).bleedEdges(),
+            "the six-value form means the bleed is on, like the editor default");
+        assertTrue(WatercolorInfo.recommended().bleedEdges());
     }
 
     @Test

@@ -204,8 +204,8 @@ class VatShadersTest {
 
             for (String uniform : new String[]{
                 VatShaders.UNIFORM_WC_STRENGTH, VatShaders.UNIFORM_WC_SCALE,
-                VatShaders.UNIFORM_WC_BLEED, VatShaders.UNIFORM_WC_EDGE_DARKEN,
-                VatShaders.UNIFORM_WC_EDGE_WIDTH}) {
+                VatShaders.UNIFORM_WC_BLEED, VatShaders.UNIFORM_WC_BLEED_EDGES,
+                VatShaders.UNIFORM_WC_EDGE_DARKEN, VatShaders.UNIFORM_WC_EDGE_WIDTH}) {
                 assertTrue(fragment.contains("uniform float " + uniform + ";"),
                     label + ": missing scalar uniform '" + uniform + "'");
             }
@@ -229,6 +229,60 @@ class VatShadersTest {
                 label + ": the wash must run after the pattern layers");
             assertTrue(ink < 0 || wash < ink,
                 label + ": the wash must run before the ink outline is composited");
+        }
+    }
+
+    /**
+     * The drying rim reads its own distance map ({@code pattern.rim}) when the batch has one, so a
+     * watercolor rim needs no ink outline; the ink map stays as the fallback for pre-rim exports.
+     */
+    @Test
+    void shaderImplementsTheDryingRimEdgeSetContract() {
+        for (boolean es : new boolean[]{false, true}) {
+            String label = es ? "ES" : "desktop";
+            String fragment = VatShaders.fragmentShaderSource(es);
+
+            assertTrue(fragment.contains("sampler2D " + VatShaders.UNIFORM_RIM_MAP),
+                label + ": the rim map must be a sampler2D");
+            assertTrue(fragment.contains("sampler2D " + VatShaders.UNIFORM_RIM_PALETTE),
+                label + ": the colour-edge bleed needs the rim palette");
+            for (String uniform : new String[]{
+                VatShaders.UNIFORM_HAS_RIM, VatShaders.UNIFORM_RIM_DISTANCE_RANGE,
+                VatShaders.UNIFORM_RIM_HALF_WIDTH, VatShaders.UNIFORM_RIM_FEATHER}) {
+                assertTrue(fragment.contains("uniform float " + uniform + ";"),
+                    label + ": missing rim uniform '" + uniform + "'");
+            }
+            assertTrue(fragment.contains("uniform int   " + VatShaders.UNIFORM_RIM_PALETTE_ROWS + ";"),
+                label + ": the rim palette needs its row count");
+            assertTrue(fragment.contains("vec3 rimPaletteColor(float index255)"),
+                label + ": the bleed needs its palette helper");
+            assertTrue(fragment.contains(
+                    "texture(" + VatShaders.UNIFORM_RIM_MAP + ", v_patternUv)"),
+                label + ": the rim map is sampled in pattern UV space (no new attribute)");
+            assertTrue(fragment.contains("decode16(rimTexel.rg)"),
+                label + ": R:G must decode to the rim distance in mesh units");
+            assertTrue(fragment.contains("rimPaletteColor(rimTexel.b * 255.0)"),
+                label + ": B carries the neighbour palette index of the colour-edge bleed");
+            assertTrue(fragment.contains("float smear = rimTexel.a * bleed"),
+                label + ": A carries the bleed band strength");
+            assertTrue(fragment.contains(
+                    "if (u_wcBleedEdges > 0.5 && u_hasRim > 0.5 && rimTexel.a > 0.002)"),
+                label + ": the bleed is gated by its toggle and the rim map");
+            assertTrue(fragment.contains("float rimStart = u_rimHalfWidth;"),
+                label + ": the rim starts at its own offset, not at an ink stroke edge");
+            assertTrue(fragment.contains("smoothstep(rimStart - feather, rimStart + feather, dist)"),
+                label + ": u_rimFeather softens the rim's inner boundary");
+            assertTrue(fragment.contains(
+                    "if (edgeDarken > 0.001 && (u_hasRim > 0.5 || u_hasInk > 0.5))"),
+                label + ": the rim runs for a rim map or the ink fallback, and never without one");
+            assertTrue(fragment.contains("float rimStart = u_inkHalfWidth;"),
+                label + ": the ink fallback keeps the rim outside the ink stroke");
+            assertFalse(fragment.contains("__RIM_MAP_UNIFORM__"),
+                label + ": the rim sampler placeholder must be replaced");
+            if (es) {
+                assertTrue(fragment.contains("uniform highp sampler2D u_rimMap"),
+                    "ES needs an explicit sampler precision");
+            }
         }
     }
 
@@ -473,7 +527,8 @@ class VatShadersTest {
 
             String[] fragmentSamplers = {
                 VatShaders.UNIFORM_PATTERN_ATLAS, VatShaders.UNIFORM_PATTERN_PALETTE,
-                VatShaders.UNIFORM_INK_MAP, VatShaders.UNIFORM_INK_PALETTE
+                VatShaders.UNIFORM_INK_MAP, VatShaders.UNIFORM_INK_PALETTE,
+                VatShaders.UNIFORM_RIM_MAP, VatShaders.UNIFORM_RIM_PALETTE
             };
             for (String sampler : fragmentSamplers) {
                 assertTrue(count(fragment, "sampler2D " + sampler + ";") == 1,

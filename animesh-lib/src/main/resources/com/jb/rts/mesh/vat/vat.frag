@@ -55,6 +55,14 @@ uniform int   u_inkBit;             // instance-mask bit of the outline, -1 = of
 uniform float u_inkDistanceRange;   // mesh units encoded by R:G
 uniform float u_inkArcRange;        // mesh units encoded by B:A
 uniform float u_inkHalfWidth;       // authored width / 2, mesh units
+// ---- watercolor drying-rim edge set (pattern.rim): independent of the ink outline ----
+__RIM_MAP_UNIFORM__
+__RIM_PALETTE_UNIFORM__
+uniform float u_hasRim;             // 1.0 = the batch bound a rim map
+uniform float u_rimDistanceRange;   // mesh units encoded by the rim map's R:G
+uniform float u_rimHalfWidth;       // rim offset / 2, mesh units (the rim starts there)
+uniform float u_rimFeather;         // softness of the rim's inner boundary, mesh units
+uniform int   u_rimPaletteRows;     // 256-wide rows of the rim palette (bleed colour lookup)
 uniform float u_inkFeather;         // anti-alias band, mesh units
 uniform float u_inkOpacity;
 uniform vec4  u_inkColor;           // non-premultiplied; a = master alpha
@@ -298,6 +306,18 @@ vec3 inkPaletteColor(float index255) {
 }
 
 /**
+ * Colour of the wash's colour-edge bleed: the rim palette (per-instance row), addressed by the
+ * palette index the rim map stores in its B channel. Rows work like the ink palette, so a team /
+ * faction recolour reaches the bleed without re-baking the map.
+ */
+vec3 rimPaletteColor(float index255) {
+    int rows = max(u_rimPaletteRows, 1);
+    int row = clamp(v_instancePaletteRow, 0, rows - 1);
+    return texture(u_rimPalette,
+        vec2((index255 + 0.5) / 256.0, (float(row) + 0.5) / float(rows))).rgb;
+}
+
+/**
  * One comic ink sample in pattern UV space (version 16), premultiplied like patternLayer().
  *
  * The baked map stores two 16-bit fields: R:G is the distance to the tapered ribbon outline and
@@ -342,7 +362,7 @@ vec4 inkSample() {
 //   u_wcStrength   = 0.55   // Master blend (0.0 = off, 0.45–0.65 = natural wash, 0.85+ = heavy)
 //   u_wcScale      = 0.75   // Cloud frequency in mesh units (lower = larger pools; try 0.5–1.5)
 //   u_wcBleed      = 0.40   // Domain-warp swirl for wet-on-wet pigment bleeding (try 0.25–0.60)
-//   u_wcEdgeDarken = 0.50   // Coffee-stain border intensity where u_inkMap exists (0.0 = off, 0.4–0.7 = clear rim)
+//   u_wcEdgeDarken = 0.50   // Coffee-stain border intensity where a rim map (u_rimMap) or the ink map exists (0.0 = off, 0.4–0.7 = clear rim)
 //   u_wcEdgeWidth  = rim    // Width of the drying pigment rim in MESH UNITS, measured outward
 //                           // from the ink stroke edge (u_inkHalfWidth) — the rim is drawn next
 //                           // to the line, the line itself is composited afterwards. Size it to
@@ -354,6 +374,7 @@ vec4 inkSample() {
 uniform float u_wcStrength;
 uniform float u_wcScale;
 uniform float u_wcBleed;
+uniform float u_wcBleedEdges;   // 1.0 = wet bleed across colour edges (rim map B:A)
 uniform float u_wcEdgeDarken;
 uniform float u_wcEdgeWidth;
 
@@ -416,17 +437,48 @@ vec3 applyWatercolor(vec3 baseRgb) {
     vec3 coolShift = vec3(0.95, 0.99, 1.05);
     wcRgb *= mix(warmShift, coolShift, smoothstep(0.25, 0.75, wash));
 
-    // 3. Effect 3: Darkened wet-edge / coffee-stain rim using u_inkMap distance field.
-    //    The rim starts where the outline ends (u_inkHalfWidth): the ink pass is composited
-    //    over the washed colour, so a rim measured from the stroke centre line is hidden
-    //    under the line itself. u_inkDistanceRange must cover rimStart + edgeWidth (the
-    //    editor's ink baker bakes that range while the wash is active).
-    if (u_hasInk > 0.5 && edgeDarken > 0.001) {
-        float dist = decode16(texture(u_inkMap, v_patternUv).rg) * u_inkDistanceRange;
-        float rimStart = u_inkHalfWidth;
+    // 3. Effect 3: Darkened wet-edge / coffee-stain rim.
+    //    Preferred source: the document's own rim edge set (u_rimMap, pattern.rim — colour-region
+    //    boundaries, object outlines or a copy of the ink lines), so a drying rim needs no ink
+    //    outline at all. The rim starts u_rimHalfWidth away from those edges (the offset of the
+    //    authored rim stroke, 0.5 * width) and its inner boundary is softened by u_rimFeather.
+    //    Fallback (documents without a rim set): the ink distance map. There the rim starts where
+    //    the outline ends (u_inkHalfWidth), because the ink pass is composited over the washed
+    //    colour and a rim measured from the stroke centre line would be hidden under the line
+    //    itself. Either way the map's distance range must cover rimStart + edgeWidth (the editor's
+    //    baker bakes that range while the wash is active).
+    // Rim texel: sampled once and shared by the colour-edge bleed (B:A) and the drying rim (R:G).
+    vec4 rimTexel = u_hasRim > 0.5 ? texture(u_rimMap, v_patternUv) : vec4(0.0);
+
+    // 2b. Wet-on-wet colour edge bleed (u_wcBleedEdges): the rim map's B:A carries the palette
+    //     index of the region on the other side of the nearest rim edge and the band strength
+    //     (255 at the edge, 0 outside the authored band), so the wash takes on that colour like
+    //     wet paint creeping across the colour boundary. The wash noise masks the band into
+    //     irregular tongues instead of a uniform gutter, and u_wcBleed scales the whole effect.
+    if (u_wcBleedEdges > 0.5 && u_hasRim > 0.5 && rimTexel.a > 0.002) {
+        vec3 bleedRgb = rimPaletteColor(rimTexel.b * 255.0);
+        vec3 bleedWashed = pow(max(bleedRgb, vec3(1e-4)), vec3(1.0 / pigmentFactor));
+        bleedWashed *= mix(warmShift, coolShift, smoothstep(0.25, 0.75, wash));
+        float smear = rimTexel.a * bleed * smoothstep(0.30, 0.72, wash);
+        wcRgb = mix(wcRgb, bleedWashed, clamp(smear, 0.0, 1.0));
+    }
+
+    if (edgeDarken > 0.001 && (u_hasRim > 0.5 || u_hasInk > 0.5)) {
+        float dist;
+        float rim;
         float rimWidth = max(edgeWidth * (0.55 + 0.9 * wash), 1e-4);
-        float rim = (1.0 - smoothstep(rimStart, rimStart + rimWidth, dist))
-                  * smoothstep(rimStart, rimStart + rimWidth * 0.25, dist);
+        if (u_hasRim > 0.5) {
+            dist = decode16(rimTexel.rg) * u_rimDistanceRange;
+            float rimStart = u_rimHalfWidth;
+            float feather = max(u_rimFeather, 1e-4);
+            rim = (1.0 - smoothstep(rimStart, rimStart + rimWidth, dist))
+                * smoothstep(rimStart - feather, rimStart + feather, dist);
+        } else {
+            dist = decode16(texture(u_inkMap, v_patternUv).rg) * u_inkDistanceRange;
+            float rimStart = u_inkHalfWidth;
+            rim = (1.0 - smoothstep(rimStart, rimStart + rimWidth, dist))
+                * smoothstep(rimStart, rimStart + rimWidth * 0.25, dist);
+        }
         vec3 edgeTint = wcRgb * wcRgb * 0.85 + wcRgb * 0.25;
         wcRgb = mix(wcRgb, edgeTint, clamp(rim * edgeDarken, 0.0, 1.0));
     }

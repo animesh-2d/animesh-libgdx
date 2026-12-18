@@ -41,6 +41,10 @@ import java.nio.IntBuffer;
  *       256-wide palette on unit 10, handed in by {@link #setInkAssets(VatInkAssets)}. It is
  *       sampled in the same {@code a_patternUv} space and gated by its own stable bit of the
  *       per-instance mask, so an outline costs one texture fetch and no extra attribute.</li>
+ *   <li><b>Watercolor drying-rim map</b> — optional {@code pattern_rim.png} on texture unit 12,
+ *       handed in by {@link #setRimAssets(VatRimAssets)}. The wash's coffee-stain rim samples it
+ *       instead of the ink map, so a rim needs no ink outline; without it the rim falls back to
+ *       the ink map (pre-rim documents render unchanged).</li>
  *   <li><b>Model texture</b> — optional {@link Texture} on texture unit 4, passed to the
  *       constructor and <b>owned by the caller</b> (one picture serves all animations of an
  *       export). The fragment shader samples it instead of the per-vertex Gouraud colours and
@@ -177,6 +181,12 @@ public final class VatInstancedMesh implements Disposable {
      * the caller (one set serves every batch of an export) — never disposed here.
      */
     private VatInkAssets inkAssets;
+    /**
+     * Distance map of the watercolor drying-rim edge set (texture unit 12), or {@code null}. Owned
+     * by the caller (one set serves every batch of an export) — never disposed here. While it is
+     * {@code null} the drying rim keeps sampling the ink map, so pre-rim exports render unchanged.
+     */
+    private VatRimAssets rimAssets;
     /**
      * Watercolor / aquarelle wash of this batch (animesh-libgdx v0.19), or {@code null} while the
      * pass is off. Pure uniform state — no texture, no asset to own, and it works on every mesh
@@ -412,6 +422,15 @@ public final class VatInstancedMesh implements Disposable {
         shader.setUniformf(VatShaders.UNIFORM_HAS_INK, 0f);
         shader.setUniformi(VatShaders.UNIFORM_INK_BIT, -1);
         shader.setUniformi(VatShaders.UNIFORM_INK_PALETTE_ROWS, 0);
+        // The drying-rim edge set is off until setRimAssets() supplies its map; without assets the
+        // shader falls back to the ink map (u_hasRim = 0).
+        shader.setUniformi(VatShaders.UNIFORM_RIM_MAP, VatRimAssets.MAP_UNIT);
+        shader.setUniformi(VatShaders.UNIFORM_RIM_PALETTE, VatRimAssets.PALETTE_UNIT);
+        shader.setUniformi(VatShaders.UNIFORM_RIM_PALETTE_ROWS, 0);
+        shader.setUniformf(VatShaders.UNIFORM_HAS_RIM, 0f);
+        shader.setUniformf(VatShaders.UNIFORM_RIM_DISTANCE_RANGE, 0f);
+        shader.setUniformf(VatShaders.UNIFORM_RIM_HALF_WIDTH, 0f);
+        shader.setUniformf(VatShaders.UNIFORM_RIM_FEATHER, 0f);
         // Diagnostic body mask: bind-pose bounds for the normalisation plus the default state
         // (off, solar gold #FFB830 as the team colour). See setDebugPattern(int).
         shader.setUniformf(VatShaders.UNIFORM_LOCAL_MIN, localBounds[0], localBounds[1]);
@@ -725,6 +744,15 @@ public final class VatInstancedMesh implements Disposable {
             boneTexture.bind(VatInkAssets.MAP_UNIT);
             boneTexture.bind(VatInkAssets.PALETTE_UNIT);
         }
+        // Units 12/13 hold the watercolor drying-rim map and the palette of its colour-edge bleed;
+        // without rim assets the bone texture keeps the samplers valid, u_hasRim = 0 makes the rim
+        // fall back to the ink map.
+        if (rimAssets != null) {
+            rimAssets.bindTextures();
+        } else {
+            boneTexture.bind(VatRimAssets.MAP_UNIT);
+            boneTexture.bind(VatRimAssets.PALETTE_UNIT);
+        }
 
         patternMaskBuffer.flip();
         Gdx.gl.glBindBuffer(GL20.GL_ARRAY_BUFFER, patternMaskVboHandle);
@@ -1032,6 +1060,47 @@ public final class VatInstancedMesh implements Disposable {
         return inkAssets != null && meshData.hasPatternUvs();
     }
 
+    /**
+     * Hands the batch the shared <b>watercolor drying-rim</b> assets (its own distance map) and
+     * uploads the {@code u_rim*} uniforms. Pass {@code null} to drop the rim edge set again — the
+     * drying rim then falls back to the ink map, exactly like a document without
+     * {@code pattern.rim}.
+     *
+     * <p>The rim is sampled in the dedicated {@code a_patternUv} space like the ink and pattern
+     * passes, so the mesh must carry that channel. The assets are <b>not</b> owned by this batch:
+     * one {@link VatRimAssets} serves every animation batch of the export.</p>
+     *
+     * @param assets the shared rim assets, or {@code null}
+     * @throws IllegalArgumentException when assets are given for a mesh without pattern UVs
+     */
+    public void setRimAssets(VatRimAssets assets) {
+        if (assets != null && !meshData.hasPatternUvs()) {
+            throw new IllegalArgumentException("The mesh has no a_patternUv channel; the rim map "
+                + "is sampled in pattern UV space, so export the mesh with watercolor or ink first.");
+        }
+        rimAssets = assets;
+        shader.bind();
+        if (assets != null) {
+            assets.applyUniforms(shader);
+        } else {
+            shader.setUniformf(VatShaders.UNIFORM_HAS_RIM, 0f);
+            shader.setUniformf(VatShaders.UNIFORM_RIM_DISTANCE_RANGE, 0f);
+            shader.setUniformf(VatShaders.UNIFORM_RIM_HALF_WIDTH, 0f);
+            shader.setUniformf(VatShaders.UNIFORM_RIM_FEATHER, 0f);
+            shader.setUniformi(VatShaders.UNIFORM_RIM_PALETTE_ROWS, 0);
+        }
+    }
+
+    /** The shared drying-rim assets this batch draws with, or {@code null}. */
+    public VatRimAssets rimAssets() {
+        return rimAssets;
+    }
+
+    /** True when rim assets are bound <b>and</b> the mesh carries pattern UVs. */
+    public boolean hasRim() {
+        return rimAssets != null && meshData.hasPatternUvs();
+    }
+
     // ------------------------------------------------------------------------
     // Watercolor wash (v0.19)
     // ------------------------------------------------------------------------
@@ -1043,9 +1112,10 @@ public final class VatInstancedMesh implements Disposable {
      *
      * <p>The wash needs no asset and no vertex attribute: the fragment shader samples the
      * <b>bind-pose position</b> it already has, so the clouds bend with the skinning. Pattern
-     * layers and ink are optional; only the drying rim samples the ink distance map, so it simply
-     * stays off while {@link #setInkAssets(VatInkAssets)} was never called (exactly like the
-     * shader's {@code u_hasInk} gate).</p>
+     * layers and ink are optional; the drying rim follows the rim edge set
+     * ({@link #setRimAssets(VatRimAssets)}) and only falls back to the ink distance map while that
+     * was never set, so a rim stays off until either asset set is bound (the shader's
+     * {@code u_hasRim} / {@code u_hasInk} gates).</p>
      *
      * <p>Values are clamped by {@link WatercolorInfo}, which the mesheditor writes as
      * {@code pattern.watercolor} into the JSON export and the {@code <mesh>.pattern.json} sidecar;
@@ -1079,6 +1149,8 @@ public final class VatInstancedMesh implements Disposable {
             shader.setUniformf(VatShaders.UNIFORM_WC_STRENGTH, 0f);
             shader.setUniformf(VatShaders.UNIFORM_WC_SCALE, WatercolorInfo.DEFAULT_SCALE);
             shader.setUniformf(VatShaders.UNIFORM_WC_BLEED, WatercolorInfo.DEFAULT_BLEED);
+            shader.setUniformf(VatShaders.UNIFORM_WC_BLEED_EDGES,
+                WatercolorInfo.DEFAULT_BLEED_EDGES ? 1f : 0f);
             shader.setUniformf(VatShaders.UNIFORM_WC_EDGE_DARKEN,
                 WatercolorInfo.DEFAULT_EDGE_DARKEN);
             shader.setUniformf(VatShaders.UNIFORM_WC_EDGE_WIDTH, WatercolorInfo.DEFAULT_EDGE_WIDTH);
@@ -1087,6 +1159,7 @@ public final class VatInstancedMesh implements Disposable {
         shader.setUniformf(VatShaders.UNIFORM_WC_STRENGTH, info.strength());
         shader.setUniformf(VatShaders.UNIFORM_WC_SCALE, info.scale());
         shader.setUniformf(VatShaders.UNIFORM_WC_BLEED, info.bleed());
+        shader.setUniformf(VatShaders.UNIFORM_WC_BLEED_EDGES, info.bleedEdges() ? 1f : 0f);
         shader.setUniformf(VatShaders.UNIFORM_WC_EDGE_DARKEN, info.edgeDarken());
         shader.setUniformf(VatShaders.UNIFORM_WC_EDGE_WIDTH, info.edgeWidth());
     }

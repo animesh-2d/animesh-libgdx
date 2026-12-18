@@ -214,6 +214,23 @@ public final class VatShaders {
     /** Mesh units per motif repeat (the dash/stitch phase is derived from the arc length). */
     public static final String UNIFORM_INK_REPEAT = "u_inkRepeat";
 
+    // ---- watercolor drying-rim edge set (see RimSetInfo / VatRimAssets) -------------------
+
+    /** Distance map of the rim edge set, texture unit 12 (independent of {@link #UNIFORM_INK_MAP}). */
+    public static final String UNIFORM_RIM_MAP = "u_rimMap";
+    /** 256-wide palette of the colour-edge bleed, texture unit 13. */
+    public static final String UNIFORM_RIM_PALETTE = "u_rimPalette";
+    /** Number of 256-wide rows in {@link #UNIFORM_RIM_PALETTE}. */
+    public static final String UNIFORM_RIM_PALETTE_ROWS = "u_rimPaletteRows";
+    /** {@code 1.0} when the batch has rim assets: the drying rim samples {@link #UNIFORM_RIM_MAP}. */
+    public static final String UNIFORM_HAS_RIM = "u_hasRim";
+    /** Mesh units encoded by the rim map's {@code R:G} distance channel. */
+    public static final String UNIFORM_RIM_DISTANCE_RANGE = "u_rimDistanceRange";
+    /** Rim offset / 2, mesh units — where the drying rim starts, measured from the edge set. */
+    public static final String UNIFORM_RIM_HALF_WIDTH = "u_rimHalfWidth";
+    /** Softness of the rim's inner boundary, mesh units. */
+    public static final String UNIFORM_RIM_FEATHER = "u_rimFeather";
+
     // ---- watercolor / aquarelle wash (animesh-libgdx v0.19, see WatercolorInfo) ----------
 
     /**
@@ -226,6 +243,11 @@ public final class VatShaders {
     public static final String UNIFORM_WC_SCALE = "u_wcScale";
     /** Domain-warp strength of the wet-on-wet pigment bleeding. */
     public static final String UNIFORM_WC_BLEED = "u_wcBleed";
+    /**
+     * {@code 1.0} = wet-on-wet <b>colour edge bleed</b>: the wash takes on the colour of the region
+     * across the nearest rim edge (the rim map's {@code B:A} channels). Needs rim assets.
+     */
+    public static final String UNIFORM_WC_BLEED_EDGES = "u_wcBleedEdges";
     /** Coffee-stain drying rim intensity; needs the ink map ({@link #UNIFORM_HAS_INK}). */
     public static final String UNIFORM_WC_EDGE_DARKEN = "u_wcEdgeDarken";
     /** Width of the drying rim in mesh units. */
@@ -417,7 +439,13 @@ public final class VatShaders {
                 sampler(esProfile, UNIFORM_INK_MAP,
                     "version-16 comic ink map (R:G distance, B:A arc length)"))
             .replace("__INK_PALETTE_UNIFORM__",
-                sampler(esProfile, UNIFORM_INK_PALETTE, "256-wide ink palette")));
+                sampler(esProfile, UNIFORM_INK_PALETTE, "256-wide ink palette"))
+            .replace("__RIM_MAP_UNIFORM__",
+                sampler(esProfile, UNIFORM_RIM_MAP,
+                    "watercolor drying-rim distance map (R:G distance)"))
+            .replace("__RIM_PALETTE_UNIFORM__",
+                sampler(esProfile, UNIFORM_RIM_PALETTE,
+                    "256-wide palette of the colour-edge bleed")));
     }
 
     /**
