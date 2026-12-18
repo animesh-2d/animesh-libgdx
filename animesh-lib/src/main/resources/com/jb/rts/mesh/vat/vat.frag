@@ -408,79 +408,97 @@ float wcFbm(vec2 p) {
 }
 
 vec3 applyWatercolor(vec3 baseRgb) {
-    // Off by default: when u_wcStrength is 0 (or unset), skip all noise calculations.
     if (u_wcStrength <= 0.001) return baseRgb;
 
-    // Safe fallbacks if u_wcStrength is enabled before all secondary uniforms are wired up.
     float scale      = u_wcScale      > 0.001 ? u_wcScale      : 0.75;
     float bleed      = u_wcBleed      > 0.001 ? u_wcBleed      : 0.40;
     float edgeDarken = max(u_wcEdgeDarken, 0.0);
     float edgeWidth  = u_wcEdgeWidth  > 0.001 ? u_wcEdgeWidth  : 0.10;
 
-    // 1. Bind-pose coordinates so washes bend with VAT bones without swimming across screen.
-    vec2 pos = (u_hasPatternLocalUv > 0.5 ? v_patternLocalUv * u_patternWorldSpan : v_localPos)
-               * scale;
+    vec2 basePos = (u_hasPatternLocalUv > 0.5 ? v_patternLocalUv * u_patternWorldSpan : v_localPos)
+                   * scale;
 
-    // 2. Effect 2: Wet-on-wet domain warping & cloudy pigment pooling
+    // 1. Multi-Skalen-Turbulenz:
+    //    - 'wash': große Wasserpfützen
+    //    - 'tendrils': hochfrequente, verzerrte Kapillar-Verästelungen (wie Bild 2 & 3)
+    //    - 'grain': feine Papier-Körnung, in der sich Pigment absetzt
     vec2 warp = vec2(
-        wcFbm(pos + vec2(3.2, 1.7)),
-        wcFbm(pos + vec2(8.5, 6.1))
+        wcFbm(basePos + vec2(3.2, 1.7)),
+        wcFbm(basePos + vec2(8.5, 6.1))
     ) - 0.5;
-    float wash = wcFbm(pos + warp * bleed * 2.5);
-    float detailWash = wcFbm(pos * 2.4 - warp * bleed);
+    float wash = wcFbm(basePos + warp * bleed * 2.5);
 
-    float density = mix(wash, detailWash, 0.35);
-    float pigmentFactor = mix(1.10, 0.86, smoothstep(0.2, 0.82, density));
-    vec3 wcRgb = pow(max(baseRgb, vec3(1e-4)), vec3(1.0 / pigmentFactor));
+    vec2 fineWarp = vec2(
+        wcFbm(basePos * 3.5 + warp * 2.0),
+        wcFbm(basePos * 3.5 - warp * 2.0)
+    ) - 0.5;
+    // Ridge-Noise (1.0 - abs(n * 2.0 - 1.0)) erzeugt feine, faserige Verästelungen!
+    float ridge1 = 1.0 - abs(wcNoise(basePos * 6.0 + fineWarp * 3.2) * 2.0 - 1.0);
+    float ridge2 = 1.0 - abs(wcNoise(basePos * 14.0 + fineWarp * 4.5) * 2.0 - 1.0);
+    float tendrils = ridge1 * 0.65 + ridge2 * 0.35;
 
-    vec3 warmShift = vec3(1.04, 1.01, 0.94);
-    vec3 coolShift = vec3(0.95, 0.99, 1.05);
-    wcRgb *= mix(warmShift, coolShift, smoothstep(0.25, 0.75, wash));
+    float grain = wcNoise(basePos * 28.0 + warp * 0.8);
 
-    // 3. Effect 3: Darkened wet-edge / coffee-stain rim.
-    //    Preferred source: the document's own rim edge set (u_rimMap, pattern.rim — colour-region
-    //    boundaries, object outlines or a copy of the ink lines), so a drying rim needs no ink
-    //    outline at all. The rim starts u_rimHalfWidth away from those edges (the offset of the
-    //    authored rim stroke, 0.5 * width) and its inner boundary is softened by u_rimFeather.
-    //    Fallback (documents without a rim set): the ink distance map. There the rim starts where
-    //    the outline ends (u_inkHalfWidth), because the ink pass is composited over the washed
-    //    colour and a rim measured from the stroke centre line would be hidden under the line
-    //    itself. Either way the map's distance range must cover rimStart + edgeWidth (the editor's
-    //    baker bakes that range while the wash is active).
-    // Rim texel: sampled once and shared by the colour-edge bleed (B:A) and the drying rim (R:G).
+    // 2. Papierweiß-Durchscheinen & Pigment-Pool (wie Bild 1 & 3):
+    //    Dünne Stellen werden deutlich heller (Papier scheint durch), dicke Stellen satter.
+    float waterPool = mix(wash, grain, 0.22);
+    // Lift toward paper white in thin areas, deepen pigment in dense pools
+    vec3 paperWhite = vec3(0.97, 0.96, 0.93);
+    float paperLift = smoothstep(0.55, 0.15, waterPool) * 0.42;
+    vec3 wcRgb = mix(baseRgb, paperWhite, paperLift);
+
+    float pigmentDensity = smoothstep(0.35, 0.85, waterPool + (tendrils - 0.5) * 0.25);
+    wcRgb = pow(max(wcRgb, vec3(1e-4)), vec3(mix(0.92, 1.45, pigmentDensity)));
+
+    // 3. Echter Kapillar-Color-Bleed an Farbgrenzen (wie Bild 2 Pink/Blau & Bild 3):
+    //    Statt weichem Verlauf wird die Bleed-Distanz durch 'tendrils' + 'wash' ausgefranst,
+    //    sodass feine, scharfe Farb-Finger in die Nachbarfläche hineinlaufen.
     vec4 rimTexel = u_hasRim > 0.5 ? texture(u_rimMap, v_patternUv) : vec4(0.0);
-
-    // 2b. Wet-on-wet colour edge bleed (u_wcBleedEdges): the rim map's B:A carries the palette
-    //     index of the region on the other side of the nearest rim edge and the band strength
-    //     (255 at the edge, 0 outside the authored band), so the wash takes on that colour like
-    //     wet paint creeping across the colour boundary. The wash noise masks the band into
-    //     irregular tongues instead of a uniform gutter, and u_wcBleed scales the whole effect.
     if (u_wcBleedEdges > 0.5 && u_hasRim > 0.5 && rimTexel.a > 0.002) {
         vec3 bleedRgb = rimPaletteColor(rimTexel.b * 255.0);
-        vec3 bleedWashed = pow(max(bleedRgb, vec3(1e-4)), vec3(1.0 / pigmentFactor));
-        bleedWashed *= mix(warmShift, coolShift, smoothstep(0.25, 0.75, wash));
-        float smear = rimTexel.a * bleed * smoothstep(0.30, 0.72, wash);
-        wcRgb = mix(wcRgb, bleedWashed, clamp(smear, 0.0, 1.0));
+        // Gleiche Papier- & Pigment-Behandlung für die einblutende Farbe
+        vec3 bleedWashed = mix(bleedRgb, paperWhite, paperLift * 0.7);
+        bleedWashed = pow(max(bleedWashed, vec3(1e-4)), vec3(mix(0.92, 1.45, pigmentDensity)));
+
+        // rimTexel.a ist 1.0 direkt an der Kante und fällt nach innen auf 0.0 ab.
+        // Durch Subtraktion der hochfrequenten Kapillar-Maske entstehen scharfe, ausgefranste Zungen!
+        float capillaryReach = rimTexel.a * clamp(bleed * 1.6, 0.0, 1.5);
+        float threshold = mix(0.85, 0.15, clamp(capillaryReach, 0.0, 1.0));
+        float fingerMask = smoothstep(threshold - 0.12, threshold + 0.12, tendrils * 0.65 + wash * 0.35);
+        // Direkt an der Kante (rimTexel.a > 0.85) immer leichter Übertritt
+        float smear = max(fingerMask * step(0.02, rimTexel.a), smoothstep(0.82, 1.0, rimTexel.a) * bleed);
+
+        // Subtraktives/multiplikatives Mischen (wie echte nasse Pigmente) statt bloßem RGB-mix
+        vec3 wetMix = mix(bleedWashed, wcRgb * bleedWashed * 1.25, 0.35);
+        wcRgb = mix(wcRgb, wetMix, clamp(smear, 0.0, 1.0));
     }
 
+    // 4. Scharfer Trocknungsrand / Coffee-Stain Rim (wie Bild 1 Berge & Bild 3):
+    //    Pigment sammelt sich an der Grenze und bildet eine dunkle, gesättigte Kante
+    //    mit scharfem Abfall nach innen.
     if (edgeDarken > 0.001 && (u_hasRim > 0.5 || u_hasInk > 0.5)) {
         float dist;
         float rim;
-        float rimWidth = max(edgeWidth * (0.55 + 0.9 * wash), 1e-4);
+        float rimWidth = max(edgeWidth * (0.45 + 1.1 * wash), 1e-4);
         if (u_hasRim > 0.5) {
             dist = decode16(rimTexel.rg) * u_rimDistanceRange;
             float rimStart = u_rimHalfWidth;
             float feather = max(u_rimFeather, 1e-4);
-            rim = (1.0 - smoothstep(rimStart, rimStart + rimWidth, dist))
-                * smoothstep(rimStart - feather, rimStart + feather, dist);
+            // Schärfere innere Kante (typisch für getrocknete Wasserpfütze)
+            float band = clamp((dist - rimStart) / rimWidth, 0.0, 1.0);
+            float ridgeProfile = smoothstep(0.0, 0.25, band) * (1.0 - smoothstep(0.65, 1.0, band));
+            rim = ridgeProfile * smoothstep(rimStart - feather, rimStart + feather, dist);
         } else {
             dist = decode16(texture(u_inkMap, v_patternUv).rg) * u_inkDistanceRange;
             float rimStart = u_inkHalfWidth;
-            rim = (1.0 - smoothstep(rimStart, rimStart + rimWidth, dist))
-                * smoothstep(rimStart, rimStart + rimWidth * 0.25, dist);
+            float band = clamp((dist - rimStart) / rimWidth, 0.0, 1.0);
+            rim = smoothstep(0.0, 0.20, band) * (1.0 - smoothstep(0.65, 1.0, band));
         }
-        vec3 edgeTint = wcRgb * wcRgb * 0.85 + wcRgb * 0.25;
-        wcRgb = mix(wcRgb, edgeTint, clamp(rim * edgeDarken, 0.0, 1.0));
+
+        // Echte Pigment-Konzentration (dunkler & gesättigter, niemals aufgehellt)
+        float concentrate = clamp(rim * edgeDarken * (0.7 + 0.6 * grain), 0.0, 1.0);
+        vec3 concentratedPigment = pow(max(wcRgb, vec3(1e-4)), vec3(1.85)) * 0.88;
+        wcRgb = mix(wcRgb, concentratedPigment, concentrate);
     }
 
     return mix(baseRgb, clamp(wcRgb, 0.0, 1.0), clamp(u_wcStrength, 0.0, 1.0));
