@@ -452,9 +452,11 @@ void main() {
             }
         }
     }
+    // Version-19 watercolor wash: bends the surface colour (and any pattern layer) into pigment
+    // pools. A no-op while u_wcStrength is 0, so an unwashed document pays one comparison.
+    rgb = applyWatercolor(rgb);
     // Version-16 comic outline: drawn over the surface (and any pattern) so the line stays
     // crisp. inkSample() returns premultiplied colour, so compositing is source-over.
-    rgb = applyWatercolor(rgb);
     if (u_hasInk > 0.5) {
         vec4 ink = inkSample();
         rgb = ink.rgb + rgb * (1.0 - ink.a);

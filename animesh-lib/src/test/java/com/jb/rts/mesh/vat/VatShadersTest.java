@@ -191,6 +191,44 @@ class VatShadersTest {
         }
     }
 
+    /**
+     * The version-19 watercolor wash is a self-contained fragment pass: five scalars, no texture,
+     * no vertex attribute, and a strict position between the pattern loop and the ink outline so
+     * the washed colour is what the outline is drawn on top of.
+     */
+    @Test
+    void shaderImplementsTheVersion19WatercolorContract() {
+        for (boolean es : new boolean[]{false, true}) {
+            String label = es ? "ES" : "desktop";
+            String fragment = VatShaders.fragmentShaderSource(es);
+
+            for (String uniform : new String[]{
+                VatShaders.UNIFORM_WC_STRENGTH, VatShaders.UNIFORM_WC_SCALE,
+                VatShaders.UNIFORM_WC_BLEED, VatShaders.UNIFORM_WC_EDGE_DARKEN,
+                VatShaders.UNIFORM_WC_EDGE_WIDTH}) {
+                assertTrue(fragment.contains("uniform float " + uniform + ";"),
+                    label + ": missing scalar uniform '" + uniform + "'");
+            }
+            assertTrue(fragment.contains("vec3 applyWatercolor("),
+                label + ": the wash needs its helper");
+            assertTrue(fragment.contains("if (u_wcStrength <= 0.001) return"),
+                label + ": an unset strength must skip the whole noise block");
+            assertTrue(fragment.contains("mix(baseRgb,"),
+                label + ": strength must blend the wash over the base colour");
+            assertTrue(fragment.contains("v_localPos"),
+                label + ": the wash must sample the bind-pose position");
+
+            int pattern = fragment.indexOf("patternLayer(i)");
+            int wash = fragment.indexOf("applyWatercolor(rgb)");
+            int ink = fragment.indexOf("inkSample();");
+            assertTrue(wash > 0, label + ": main() must call the wash");
+            assertTrue(pattern < 0 || wash > pattern,
+                label + ": the wash must run after the pattern layers");
+            assertTrue(ink < 0 || wash < ink,
+                label + ": the wash must run before the ink outline is composited");
+        }
+    }
+
     @Test
     void fragmentSourceDeclaresItsOwnOutput() {
         for (boolean es : new boolean[]{false, true}) {

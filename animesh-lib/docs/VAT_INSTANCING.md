@@ -429,6 +429,48 @@ palette row recolours a palette-indexed outline.
 
 
 
+## 3g. Watercolor / aquarelle wash (v0.19)
+
+The authored **watercolor wash** bends the composed surface colour (base + pattern layers, before
+the ink outline) into pigment pools. It is the cheapest pass in the library: **five float uniforms,
+no texture, no vertex attribute** — the fragment shader samples the bind-pose position it already
+carries (`v_localPos`, or `v_patternLocalUv * u_patternWorldSpan` when the planar channel exists),
+so the clouds bend with the skinning and no export needs a new stream.
+
+| Item | Where it lives |
+|---|---|
+| metadata | `WatercolorInfo` (parsed from `pattern.watercolor` of a JSON export or the `.pattern.json` sidecar): `enabled`, `strength`, `scale`, `bleed`, `edgeDarken`, `edgeWidth` |
+| uniforms | `u_wcStrength`, `u_wcScale`, `u_wcBleed`, `u_wcEdgeDarken`, `u_wcEdgeWidth` (`VatShaders.UNIFORM_WC_*`) |
+| pass order | base → pattern layers → **watercolor** → comic ink |
+| optional input | the ink distance map (`u_hasInk`, `u_inkMap`, `u_inkDistanceRange`) drives the coffee-stain drying rim |
+
+```java
+WatercolorInfo wash = WatercolorInfo.fromExport(new JsonReader().parse(
+    Gdx.files.internal("meshes/unit.animesh.export.json")));
+batch.setWatercolor(wash);            // null / disabled = off, u_wcStrength = 0
+```
+
+- `u_wcStrength = 0` (the GL default for an unset uniform) makes `applyWatercolor` return the base
+  colour, so a document without the block costs one comparison per fragment.
+- Recommended values: `strength 0.55`, `scale 0.75`, `bleed 0.40`, `edgeDarken 0.50`,
+  `edgeWidth 0.10`. `scale` and `edgeWidth` are **mesh units**; the other three are `0..1`
+  fractions. `WatercolorInfo` clamps every value (and falls back to the default for NaN/infinite
+  input), so a hand-written document cannot feed the shader an undefined number.
+- The drying rim only draws while an ink map is bound (`u_hasInk`), i.e. it needs a document with
+  ink edges. Without ink the wash still paints the pools.
+- `setWatercolor` writes all five uniforms even when switching the pass off, so a manual uniform
+  edit never leaks into the next document.
+- The player wires it automatically: `MeshClipLoader` parses `pattern.watercolor` (export JSON or
+  sidecar, a malformed block logs and draws unwashed) and `AnimationBlend` copies the wash onto a
+  blended batch.
+- Exports keep version 16: the block is optional, self-contained and skipped by readers that do not
+  know it.
+
+Guarded by `WatercolorInfoTest` (parsing, clamping, `active()`, `PatternSetInfo#watercolor()`) and
+`VatShadersTest#shaderImplementsTheVersion19WatercolorContract` (uniform names, the `<= 0.001`
+no-op gate, and the pass order between the pattern loop and the ink outline).
+
+
 ## 4. Vertex shader (`VatShaders`)
 
 The GLSL itself lives in two resources **inside the jar** —

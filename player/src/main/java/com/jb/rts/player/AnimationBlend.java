@@ -102,6 +102,10 @@ public final class AnimationBlend implements Disposable {
             if (fromClip.hasInk()) {
                 group.setInkAssets(fromClip.inkAssets());
             }
+            // The wash is pure uniform state, so a blended batch only has to inherit the values.
+            if (fromClip.hasWatercolor()) {
+                group.setWatercolor(fromClip.watercolor());
+            }
             if (Gdx.app != null) {
                 Gdx.app.log("AnimationBlend", "Blending '" + fromClip.animation().name() + "' -> '"
                     + toClip.animation().name() + "' at " + Math.round(w * 100f) + "% ("

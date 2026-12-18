@@ -167,6 +167,38 @@ ink.dispose();
   for a document whose ink is disabled, and a missing map fails loudly instead of drawing nothing.
 
 
+### Watercolor / aquarelle wash (v0.19)
+
+The editor's **Watercolor** tab writes an optional `pattern.watercolor` block (five floats +
+`enabled`). The runtime washes the composed surface colour — base + pattern layers, before the ink
+outline — into pigment pools. It allocates nothing: **no texture, no vertex attribute**, only five
+uniforms on the batch.
+
+```java
+WatercolorInfo wash = WatercolorInfo.fromExport(
+    new JsonReader().parse(Gdx.files.internal("meshes/unit.animesh.export.json")));
+batch.setWatercolor(wash);   // null / disabled / strength 0 = off
+batch.setWatercolor(null);   // switch the pass off again
+```
+
+* `WatercolorInfo` parses/clamps the block GL-free (same limits as the editor's `WatercolorSet`)
+  and exposes `active()`. `fromExport` reads `pattern.watercolor` of a JSON export **or** the
+  `<mesh>.pattern.json` sidecar; `PatternSetInfo#watercolor()` also carries it for a document that
+  has pattern layers.
+* Uniforms: `u_wcStrength` (master blend), `u_wcScale` (pool frequency, mesh units), `u_wcBleed`
+  (wet-on-wet warp), `u_wcEdgeDarken` and `u_wcEdgeWidth` (mesh units). Recommended
+  `0.55 / 0.75 / 0.40 / 0.50 / 0.10`.
+* The wash basis is the **bind-pose position** (`v_localPos`, or `v_patternLocalUv *
+  u_patternWorldSpan` when the planar channel exists), so the clouds deform with the skinning and
+  any mesh can be washed — pattern layers and ink are optional.
+* `u_wcStrength = 0` (also the GL default for an unset uniform) skips every noise sample, so a
+  document without the block pays one comparison per fragment.
+* The coffee-stain drying rim only draws while an ink map is bound (`u_hasInk`, `u_inkMap`,
+  `u_inkDistanceRange`); without ink the pools still paint.
+* `MeshClipLoader` applies the block automatically (export JSON or sidecar; a malformed block logs
+  and draws unwashed) and `AnimationBlend` inherits it on a blended batch.
+
+
 
 ### CPU pose blending (crossfading animations)
 

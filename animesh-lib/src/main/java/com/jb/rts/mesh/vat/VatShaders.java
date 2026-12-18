@@ -214,6 +214,23 @@ public final class VatShaders {
     /** Mesh units per motif repeat (the dash/stitch phase is derived from the arc length). */
     public static final String UNIFORM_INK_REPEAT = "u_inkRepeat";
 
+    // ---- watercolor / aquarelle wash (animesh-libgdx v0.19, see WatercolorInfo) ----------
+
+    /**
+     * Master blend of the watercolor wash: {@code 0} = off (the fragment shader then skips all
+     * noise) and {@code 1} = the washed colour replaces the base. Uploaded by
+     * {@link VatInstancedMesh#setWatercolor(com.jb.rts.mesh.pattern.WatercolorInfo)}.
+     */
+    public static final String UNIFORM_WC_STRENGTH = "u_wcStrength";
+    /** Wash noise frequency in mesh units (lower = larger pigment pools). */
+    public static final String UNIFORM_WC_SCALE = "u_wcScale";
+    /** Domain-warp strength of the wet-on-wet pigment bleeding. */
+    public static final String UNIFORM_WC_BLEED = "u_wcBleed";
+    /** Coffee-stain drying rim intensity; needs the ink map ({@link #UNIFORM_HAS_INK}). */
+    public static final String UNIFORM_WC_EDGE_DARKEN = "u_wcEdgeDarken";
+    /** Width of the drying rim in mesh units. */
+    public static final String UNIFORM_WC_EDGE_WIDTH = "u_wcEdgeWidth";
+
     /** Per-layer atlas rectangle: {@code (u0, v0, u1, v1)}. */
     public static final String UNIFORM_PATTERN_RECT = "u_patternRect";
     /** Per-layer flow coordinate range: {@code (minU, maxU, minV, maxV)}. */

@@ -10,6 +10,7 @@ import com.jb.rts.mesh.blend.MeshExport;
 import com.jb.rts.mesh.blend.MeshExportLoader;
 import com.jb.rts.mesh.blend.MeshSkin;
 import com.jb.rts.mesh.blend.MeshSkinClip;
+import com.jb.rts.mesh.pattern.WatercolorInfo;
 import com.jb.rts.mesh.vat.VatAnimationData;
 import com.jb.rts.mesh.vat.VatBoneTexture;
 import com.jb.rts.mesh.vat.VatFile;
@@ -21,6 +22,7 @@ import com.jb.rts.mesh.vat.VatInkAssets;
 import com.jb.rts.mesh.vat.VatPatternAssets;
 import com.jb.rts.mesh.vat.VatSkinBaker;
 import com.jb.rts.mesh.vat.VatVertexOffsetBaker;
+import com.badlogic.gdx.utils.JsonReader;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -79,6 +81,7 @@ public final class MeshClipLoader {
     private final Texture exportTexture;
     private final VatPatternAssets exportPattern;
     private final VatInkAssets exportInk;
+    private final WatercolorInfo exportWatercolor;
     private final MeshExport export;
     private final VatMeshData vatMesh;
     private final List<PlayerClip> clips;
@@ -99,6 +102,7 @@ public final class MeshClipLoader {
             this.exportTexture = null;
             this.exportPattern = loadVatPattern(path);
             this.exportInk = loadInk(patternSidecar(path));
+            this.exportWatercolor = loadWatercolor(patternSidecar(path));
             this.export = null;
             this.vatMesh = content.mesh();
             List<PlayerClip> result = new ArrayList<>();
@@ -109,6 +113,7 @@ public final class MeshClipLoader {
             this.clips = result;
             attachPattern();
             attachInk();
+            attachWatercolor();
             Gdx.app.log("MeshClipLoader", "VAT file: " + vatMesh.vertexCount() + " vertices, "
                 + content.animations().size() + " clip(s)");
         } else {
@@ -129,11 +134,13 @@ public final class MeshClipLoader {
             this.exportTexture = loadExportTexture(path, loaded);
             this.exportPattern = loadExportPattern(path, loaded);
             this.exportInk = loadInk(MeshFileResolver.handleFor(path));
+            this.exportWatercolor = loadWatercolor(MeshFileResolver.handleFor(path));
             this.export = loaded;
             this.vatMesh = null;
             this.clips = buildClips(loaded, copies);
             attachPattern();
             attachInk();
+            attachWatercolor();
             Gdx.app.log("MeshClipLoader", loaded.skin != null
                 ? "JSON export: " + loaded.skin.boneCount() + " bone row(s), "
                     + loaded.skinClips.size() + " baked clip(s)"
@@ -170,6 +177,11 @@ public final class MeshClipLoader {
     /** The export's comic ink assets, or {@code null} (owned by this loader). */
     public VatInkAssets ink() {
         return exportInk;
+    }
+
+    /** The export's watercolor wash, or {@code null} when the document has none. */
+    public WatercolorInfo watercolor() {
+        return exportWatercolor;
     }
 
     /**
@@ -340,6 +352,42 @@ public final class MeshClipLoader {
         for (PlayerClip clip : clips) {
             if (clip.group == null || !clip.group.meshData().hasPatternUvs()) continue;
             clip.group.setInkAssets(exportInk);
+        }
+    }
+
+    /**
+     * Loads the optional watercolor wash ({@code pattern.watercolor}, animesh-libgdx v0.19) from an
+     * export JSON or a {@code <mesh>.pattern.json} sidecar. A missing or malformed block never
+     * aborts the load: the mesh plays without the wash.
+     *
+     * <p>Read straight from the document instead of going through {@link VatPatternAssets}: the
+     * wash needs no texture, so it also applies to a document that has neither pattern layers nor
+     * ink (where no asset set exists).</p>
+     */
+    private static WatercolorInfo loadWatercolor(FileHandle metadataJson) {
+        if (metadataJson == null || !metadataJson.exists()) return null;
+        try {
+            WatercolorInfo info = WatercolorInfo.fromExport(new JsonReader().parse(metadataJson));
+            if (info != null && Gdx.app != null) {
+                Gdx.app.log("MeshClipLoader", "Watercolor: " + (info.active() ? "on" : "off")
+                    + ", strength " + info.strength() + ", scale " + info.scale()
+                    + ", bleed " + info.bleed() + ", edge " + info.edgeDarken()
+                    + "/" + info.edgeWidth());
+            }
+            return info;
+        } catch (RuntimeException ex) {
+            Gdx.app.error("MeshClipLoader", "Watercolor block of '" + metadataJson.name()
+                + "' could not be read (" + ex.getMessage() + ") - drawing without watercolor.");
+            return null;
+        }
+    }
+
+    /** Hands the watercolor wash to every batch; the wash needs no texture or vertex channel. */
+    private void attachWatercolor() {
+        if (exportWatercolor == null) return;
+        for (PlayerClip clip : clips) {
+            if (clip.group == null) continue;
+            clip.group.setWatercolor(exportWatercolor);
         }
     }
 

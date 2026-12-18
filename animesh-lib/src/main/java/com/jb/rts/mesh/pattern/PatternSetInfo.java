@@ -33,6 +33,14 @@ public final class PatternSetInfo {
     private final PatternFlowAtlas flowAtlas;
     /** Coordinate-map grid of a version-15 export, or {@code null} for per-field coordinate PNGs. */
     private final PatternFlowAtlas flowCoordAtlas;
+    /**
+     * Watercolor wash of the same {@code pattern} block (animesh-libgdx v0.19), or {@code null}
+     * when the document has none. Kept here so a loader that already parses the pattern block sees
+     * the wash too; a document without pattern layers returns {@code null} from
+     * {@link #fromJson(JsonValue)} before this field is reached, so
+     * {@link WatercolorInfo#fromExport(JsonValue)} is the entry point for a watercolor-only export.
+     */
+    private final WatercolorInfo watercolor;
 
     /**
      * Creates a validated set.
@@ -72,6 +80,20 @@ public final class PatternSetInfo {
                           PatternLayerInfo[] layers, PatternFlowInfo[] flowFields,
                           int version, int flowSize,
                           PatternFlowAtlas flowAtlas, PatternFlowAtlas flowCoordAtlas) {
+        this(maskSize, worldSpan, atlasSize, atlasFile, layers, flowFields, version, flowSize,
+            flowAtlas, flowCoordAtlas, null);
+    }
+
+    /**
+     * Full form including the optional watercolor wash ({@code pattern.watercolor}, v0.19).
+     *
+     * @param watercolor the wash of the same document, or {@code null}
+     */
+    public PatternSetInfo(int maskSize, float worldSpan, int atlasSize, String atlasFile,
+                          PatternLayerInfo[] layers, PatternFlowInfo[] flowFields,
+                          int version, int flowSize,
+                          PatternFlowAtlas flowAtlas, PatternFlowAtlas flowCoordAtlas,
+                          WatercolorInfo watercolor) {
         if (maskSize < 16 || maskSize > 4096) {
             throw new IllegalArgumentException("maskSize must be 16..4096, was " + maskSize);
         }
@@ -122,6 +144,7 @@ public final class PatternSetInfo {
         this.flowSize = flowSize > 0 ? flowSize : 128;
         this.flowAtlas = flowAtlas;
         this.flowCoordAtlas = flowCoordAtlas;
+        this.watercolor = watercolor;
 
         // A skeleton layer samples its flow map; a missing field would otherwise sample the
         // neutral fallback and silently paint a different marking. Planar layers do not use the
@@ -136,7 +159,10 @@ public final class PatternSetInfo {
     }
 
     /**
-     * Parses the JSON {@code pattern} object of a version-12 export.
+     * Parses the JSON {@code pattern} object of a version-12 export, including the optional
+     * version-19 watercolor wash ({@link #watercolor()}). A document that has only the wash and
+     * no layers returns {@code null} here — parse it with
+     * {@link WatercolorInfo#fromExport(com.badlogic.gdx.utils.JsonValue)} instead.
      *
      * @return the set, or {@code null} when the document has no pattern layers
      * @throws IllegalArgumentException when the block is present but corrupt (e.g. a duplicate
@@ -176,7 +202,8 @@ public final class PatternSetInfo {
             node.getInt("version", 12),
             node.getInt("flowSize", 0),
             PatternFlowAtlas.fromJson(node.get("flowAtlas")),
-            PatternFlowAtlas.fromJson(node.get("flowCoordAtlas")));
+            PatternFlowAtlas.fromJson(node.get("flowCoordAtlas")),
+            WatercolorInfo.fromJson(node.get("watercolor")));
     }
 
     /** Square edge of every coverage mask. */
@@ -253,6 +280,14 @@ public final class PatternSetInfo {
     /** True when at least one flow map type is packed into a grid (version 15). */
     public boolean hasFlowAtlas() {
         return flowAtlas != null || flowCoordAtlas != null;
+    }
+
+    /**
+     * Watercolor wash of this document ({@code pattern.watercolor}), or {@code null}. Hand it to
+     * {@link com.jb.rts.mesh.vat.VatInstancedMesh#setWatercolor(WatercolorInfo)}.
+     */
+    public WatercolorInfo watercolor() {
+        return watercolor;
     }
 
     /** Layer with the stable instance bit, or {@code null}. */

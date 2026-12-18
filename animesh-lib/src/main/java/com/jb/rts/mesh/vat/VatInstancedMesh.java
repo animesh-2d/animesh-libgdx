@@ -12,6 +12,7 @@ import com.badlogic.gdx.utils.BufferUtils;
 import com.badlogic.gdx.utils.Disposable;
 import com.jb.rts.mesh.blend.ColorPalette;
 import com.jb.rts.mesh.pattern.PatternSetInfo;
+import com.jb.rts.mesh.pattern.WatercolorInfo;
 
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
@@ -176,6 +177,12 @@ public final class VatInstancedMesh implements Disposable {
      * the caller (one set serves every batch of an export) — never disposed here.
      */
     private VatInkAssets inkAssets;
+    /**
+     * Watercolor / aquarelle wash of this batch (animesh-libgdx v0.19), or {@code null} while the
+     * pass is off. Pure uniform state — no texture, no asset to own, and it works on every mesh
+     * (the shader samples the bind-pose position).
+     */
+    private WatercolorInfo watercolor;
     /**
      * Mask used by the convenience {@code add(...)} overloads. Explicit mask overloads ignore it.
      * Default {@code 0}: a game opts into layers per instance.
@@ -411,6 +418,9 @@ public final class VatInstancedMesh implements Disposable {
         shader.setUniformf(VatShaders.UNIFORM_LOCAL_SIZE, localBounds[2], localBounds[3]);
         shader.setUniformf(VatShaders.UNIFORM_DEBUG_COLOR, 1f, 0.72f, 0.19f);
         shader.setUniformf(VatShaders.UNIFORM_DEBUG_PATTERN, (float) debugPattern);
+        // Watercolor wash (v0.19): the shader treats an unset strength as 0, but writing the block
+        // explicitly documents the state and keeps a caller's manual uniform edits predictable.
+        uploadWatercolor(null);
 
         if (Gdx.app != null) {
             Gdx.app.log("VatInstancedMesh", String.format(
@@ -1020,6 +1030,65 @@ public final class VatInstancedMesh implements Disposable {
     /** True when ink assets are bound <b>and</b> the mesh carries pattern UVs. */
     public boolean hasInk() {
         return inkAssets != null && meshData.hasPatternUvs();
+    }
+
+    // ------------------------------------------------------------------------
+    // Watercolor wash (v0.19)
+    // ------------------------------------------------------------------------
+
+    /**
+     * Switches the animesh-libgdx v0.19 <b>watercolor / aquarelle wash</b> of this batch on and
+     * uploads its five uniforms. Pass {@code null} (or a disabled {@link WatercolorInfo}) to turn
+     * it off again — that only clears the strength uniform, nothing is uploaded or disposed.
+     *
+     * <p>The wash needs no asset and no vertex attribute: the fragment shader samples the
+     * <b>bind-pose position</b> it already has, so the clouds bend with the skinning. Pattern
+     * layers and ink are optional; only the drying rim samples the ink distance map, so it simply
+     * stays off while {@link #setInkAssets(VatInkAssets)} was never called (exactly like the
+     * shader's {@code u_hasInk} gate).</p>
+     *
+     * <p>Values are clamped by {@link WatercolorInfo}, which the mesheditor writes as
+     * {@code pattern.watercolor} into the JSON export and the {@code <mesh>.pattern.json} sidecar;
+     * parse it with {@link WatercolorInfo#fromExport(com.badlogic.gdx.utils.JsonValue)}.</p>
+     *
+     * @param info the wash parameters, or {@code null} to switch the pass off
+     */
+    public void setWatercolor(WatercolorInfo info) {
+        watercolor = info != null && info.active() ? info : null;
+        uploadWatercolor(watercolor);
+    }
+
+    /** The watercolor wash this batch draws with, or {@code null} while the pass is off. */
+    public WatercolorInfo watercolor() {
+        return watercolor;
+    }
+
+    /** True when the watercolor wash is switched on for this batch. */
+    public boolean hasWatercolor() {
+        return watercolor != null;
+    }
+
+    /**
+     * Writes the five {@code u_wc*} uniforms. The other four are written even when the pass is off,
+     * so the values a caller reads back (or a later manual uniform edit) are always the documented
+     * defaults instead of whatever an earlier frame left behind.
+     */
+    private void uploadWatercolor(WatercolorInfo info) {
+        shader.bind();
+        if (info == null) {
+            shader.setUniformf(VatShaders.UNIFORM_WC_STRENGTH, 0f);
+            shader.setUniformf(VatShaders.UNIFORM_WC_SCALE, WatercolorInfo.DEFAULT_SCALE);
+            shader.setUniformf(VatShaders.UNIFORM_WC_BLEED, WatercolorInfo.DEFAULT_BLEED);
+            shader.setUniformf(VatShaders.UNIFORM_WC_EDGE_DARKEN,
+                WatercolorInfo.DEFAULT_EDGE_DARKEN);
+            shader.setUniformf(VatShaders.UNIFORM_WC_EDGE_WIDTH, WatercolorInfo.DEFAULT_EDGE_WIDTH);
+            return;
+        }
+        shader.setUniformf(VatShaders.UNIFORM_WC_STRENGTH, info.strength());
+        shader.setUniformf(VatShaders.UNIFORM_WC_SCALE, info.scale());
+        shader.setUniformf(VatShaders.UNIFORM_WC_BLEED, info.bleed());
+        shader.setUniformf(VatShaders.UNIFORM_WC_EDGE_DARKEN, info.edgeDarken());
+        shader.setUniformf(VatShaders.UNIFORM_WC_EDGE_WIDTH, info.edgeWidth());
     }
 
     /**
