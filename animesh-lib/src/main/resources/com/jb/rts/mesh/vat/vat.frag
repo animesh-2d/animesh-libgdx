@@ -332,6 +332,85 @@ vec4 inkSample() {
     return vec4(rgb * alpha, alpha);
 }
 
+// ---- Watercolor / Aquarelle Wash (Effect 2 & Effect 3) ----
+uniform float u_wcStrength;      // 0.0 = off, 1.0 = full watercolor look
+uniform float u_wcScale;         // Wash noise scale in mesh units (e.g. 1.5 - 4.0)
+uniform float u_wcBleed;         // Domain warp amount for wet color bleeding (e.g. 0.35)
+uniform float u_wcEdgeDarken;    // Coffee-stain border intensity (e.g. 0.45)
+uniform float u_wcEdgeWidth;     // Width of the drying rim in mesh units (e.g. 0.08)
+
+float wcHash(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float wcNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = wcHash(i);
+    float b = wcHash(i + vec2(1.0, 0.0));
+    float c = wcHash(i + vec2(0.0, 1.0));
+    float d = wcHash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float wcFbm(vec2 p) {
+    float v = 0.0;
+    float amp = 0.5;
+    mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+    for (int i = 0; i < 4; i++) {
+        v += amp * wcNoise(p);
+        p = rot * p * 2.03 + vec2(17.1, 31.7);
+        amp *= 0.5;
+    }
+    return v;
+}
+
+vec3 applyWatercolor(vec3 baseRgb) {
+    if (u_wcStrength <= 0.001) return baseRgb;
+
+    // 1. Bind-pose coordinates so washes bend with VAT bones without swimming
+    vec2 pos = (u_hasPatternLocalUv > 0.5 ? v_patternLocalUv * u_patternWorldSpan : v_localPos)
+               * max(u_wcScale, 1e-3);
+
+    // 2. Effect 2: Wet-on-wet domain warping & cloudy pigment pooling
+    vec2 warp = vec2(
+        wcFbm(pos + vec2(3.2, 1.7)),
+        wcFbm(pos + vec2(8.5, 6.1))
+    ) - 0.5;
+    float wash = wcFbm(pos + warp * u_wcBleed * 2.5);
+    float detailWash = wcFbm(pos * 2.4 - warp * u_wcBleed);
+
+    // Combine broad pigment clouds with finer wet bloom
+    float density = mix(wash, detailWash, 0.35); // ~0.15 .. 0.85
+
+    // Pigment absorption curve: lighter pools stay luminous, denser pools deepen richly
+    float pigmentFactor = mix(1.22, 0.72, smoothstep(0.2, 0.82, density));
+    vec3 wcRgb = pow(max(baseRgb, vec3(1e-4)), vec3(1.0 / pigmentFactor));
+
+    // Subtle warm/cool pigment separation between thin and thick wash areas
+    vec3 warmShift = vec3(1.04, 1.01, 0.94);
+    vec3 coolShift = vec3(0.95, 0.99, 1.05);
+    wcRgb *= mix(warmShift, coolShift, smoothstep(0.25, 0.75, wash));
+
+    // 3. Effect 3: Darkened wet-edge / coffee-stain rim using u_inkMap distance field
+    if (u_hasInk > 0.5 && u_wcEdgeDarken > 0.001) {
+        float dist = decode16(texture(u_inkMap, v_patternUv).rg) * u_inkDistanceRange;
+        // Perturb rim width with wash noise so the drying edge is organic, not uniform
+        float noisyWidth = max(u_wcEdgeWidth * (0.55 + 0.9 * wash), 1e-4);
+        // Peaks right along the border and fades smoothly inward
+        float rim = (1.0 - smoothstep(0.0, noisyWidth, dist))
+                  * smoothstep(0.0, noisyWidth * 0.25, dist + noisyWidth * 0.2);
+        // Darken and slightly saturate pigment at the drying edge
+        vec3 edgeTint = wcRgb * wcRgb * 0.85 + wcRgb * 0.25;
+        wcRgb = mix(wcRgb, edgeTint, clamp(rim * u_wcEdgeDarken, 0.0, 1.0));
+    }
+
+    return mix(baseRgb, clamp(wcRgb, 0.0, 1.0), u_wcStrength);
+}
+
 void main() {
     vec4 base = v_color;
     if (u_hasTexture > 0.5) {
@@ -364,6 +443,7 @@ void main() {
     }
     // Version-16 comic outline: drawn over the surface (and any pattern) so the line stays
     // crisp. inkSample() returns premultiplied colour, so compositing is source-over.
+    rgb = applyWatercolor(rgb);
     if (u_hasInk > 0.5) {
         vec4 ink = inkSample();
         rgb = ink.rgb + rgb * (1.0 - ink.a);
