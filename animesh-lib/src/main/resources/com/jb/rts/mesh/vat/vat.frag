@@ -343,7 +343,14 @@ vec4 inkSample() {
 //   u_wcScale      = 0.75   // Cloud frequency in mesh units (lower = larger pools; try 0.5–1.5)
 //   u_wcBleed      = 0.40   // Domain-warp swirl for wet-on-wet pigment bleeding (try 0.25–0.60)
 //   u_wcEdgeDarken = 0.50   // Coffee-stain border intensity where u_inkMap exists (0.0 = off, 0.4–0.7 = clear rim)
-//   u_wcEdgeWidth  = 0.10   // Width of the drying pigment rim in mesh units (try 0.06–0.18)
+//   u_wcEdgeWidth  = rim    // Width of the drying pigment rim in MESH UNITS, measured outward
+//                           // from the ink stroke edge (u_inkHalfWidth) — the rim is drawn next
+//                           // to the line, the line itself is composited afterwards. Size it to
+//                           // the model: roughly 1 % of the mesh (0.5–2 % looks natural), i.e.
+//                           // tens of units for a 1500-unit creature, a fraction of one for a
+//                           // 30-unit prop. The ink distance map must encode that far
+//                           // (u_inkDistanceRange >= u_inkHalfWidth + u_wcEdgeWidth); the
+//                           // mesheditor bakes that range while the wash is active.
 uniform float u_wcStrength;
 uniform float u_wcScale;
 uniform float u_wcBleed;
@@ -409,12 +416,17 @@ vec3 applyWatercolor(vec3 baseRgb) {
     vec3 coolShift = vec3(0.95, 0.99, 1.05);
     wcRgb *= mix(warmShift, coolShift, smoothstep(0.25, 0.75, wash));
 
-    // 3. Effect 3: Darkened wet-edge / coffee-stain rim using u_inkMap distance field
+    // 3. Effect 3: Darkened wet-edge / coffee-stain rim using u_inkMap distance field.
+    //    The rim starts where the outline ends (u_inkHalfWidth): the ink pass is composited
+    //    over the washed colour, so a rim measured from the stroke centre line is hidden
+    //    under the line itself. u_inkDistanceRange must cover rimStart + edgeWidth (the
+    //    editor's ink baker bakes that range while the wash is active).
     if (u_hasInk > 0.5 && edgeDarken > 0.001) {
         float dist = decode16(texture(u_inkMap, v_patternUv).rg) * u_inkDistanceRange;
-        float noisyWidth = max(edgeWidth * (0.55 + 0.9 * wash), 1e-4);
-        float rim = (1.0 - smoothstep(0.0, noisyWidth, dist))
-                  * smoothstep(0.0, noisyWidth * 0.25, dist + noisyWidth * 0.2);
+        float rimStart = u_inkHalfWidth;
+        float rimWidth = max(edgeWidth * (0.55 + 0.9 * wash), 1e-4);
+        float rim = (1.0 - smoothstep(rimStart, rimStart + rimWidth, dist))
+                  * smoothstep(rimStart, rimStart + rimWidth * 0.25, dist);
         vec3 edgeTint = wcRgb * wcRgb * 0.85 + wcRgb * 0.25;
         wcRgb = mix(wcRgb, edgeTint, clamp(rim * edgeDarken, 0.0, 1.0));
     }

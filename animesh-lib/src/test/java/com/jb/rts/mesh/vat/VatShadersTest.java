@@ -217,6 +217,9 @@ class VatShadersTest {
                 label + ": strength must blend the wash over the base colour");
             assertTrue(fragment.contains("v_localPos"),
                 label + ": the wash must sample the bind-pose position");
+            assertTrue(fragment.contains("float rimStart = u_inkHalfWidth;"),
+                label + ": the drying rim starts at the ink stroke edge, not at the centre line"
+                    + " (the ink pass is composited over the wash and would hide it)");
 
             int pattern = fragment.indexOf("patternLayer(i)");
             int wash = fragment.indexOf("applyWatercolor(rgb)");

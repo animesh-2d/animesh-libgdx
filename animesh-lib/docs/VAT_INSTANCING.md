@@ -452,12 +452,21 @@ batch.setWatercolor(wash);            // null / disabled = off, u_wcStrength = 0
 
 - `u_wcStrength = 0` (the GL default for an unset uniform) makes `applyWatercolor` return the base
   colour, so a document without the block costs one comparison per fragment.
-- Recommended values: `strength 0.55`, `scale 0.75`, `bleed 0.40`, `edgeDarken 0.50`,
-  `edgeWidth 0.10`. `scale` and `edgeWidth` are **mesh units**; the other three are `0..1`
-  fractions. `WatercolorInfo` clamps every value (and falls back to the default for NaN/infinite
-  input), so a hand-written document cannot feed the shader an undefined number.
+- Recommended values: `strength 0.55`, `scale 0.75`, `bleed 0.40`, `edgeDarken 0.50`. `scale` and
+  `edgeWidth` are **mesh units**; the other three are `0..1` fractions. `WatercolorInfo` clamps
+  every value (and falls back to the default for NaN/infinite input), so a hand-written document
+  cannot feed the shader an undefined number.
 - The drying rim only draws while an ink map is bound (`u_hasInk`), i.e. it needs a document with
   ink edges. Without ink the wash still paints the pools.
+- **The rim is measured outward from the ink stroke edge** (`u_inkHalfWidth`), because the ink
+  outline is composited *over* the wash: a rim measured from the stroke centre line is hidden
+  underneath the line. `u_wcEdgeWidth` is therefore the width of the visible band next to the
+  line, in mesh units — size it to the model (≈1 % of the mesh, 0.5–2 % looks natural; 0.5–2
+  units is right for a 30–100 unit mesh, tens of units for a 1500-unit creature).
+- The rim can only reach as far as the ink distance map encodes: `u_inkDistanceRange` has to cover
+  `u_inkHalfWidth + u_wcEdgeWidth`, otherwise the band is clamped to the map's "far" value and
+  never shows. The mesheditor's `InkMapBaker` bakes that range while the wash is active (the
+  range shrinks back when the wash is switched off, keeping the 16-bit precision for the stroke).
 - `setWatercolor` writes all five uniforms even when switching the pass off, so a manual uniform
   edit never leaks into the next document.
 - The player wires it automatically: `MeshClipLoader` parses `pattern.watercolor` (export JSON or

@@ -187,7 +187,11 @@ batch.setWatercolor(null);   // switch the pass off again
   has pattern layers.
 * Uniforms: `u_wcStrength` (master blend), `u_wcScale` (pool frequency, mesh units), `u_wcBleed`
   (wet-on-wet warp), `u_wcEdgeDarken` and `u_wcEdgeWidth` (mesh units). Recommended
-  `0.55 / 0.75 / 0.40 / 0.50 / 0.10`.
+  `0.55 / 0.75 / 0.40 / 0.50` plus a rim sized to the model (≈1 % of the mesh size).
+* The drying rim starts at the **ink stroke edge** (`u_inkHalfWidth`) and grows outward — the ink
+  outline is composited over the wash, so a rim from the stroke centre line would be hidden under
+  it. The ink distance map has to encode as far as `halfWidth + edgeWidth`
+  (`u_inkDistanceRange`); the mesheditor bakes that range while the wash is active.
 * The wash basis is the **bind-pose position** (`v_localPos`, or `v_patternLocalUv *
   u_patternWorldSpan` when the planar channel exists), so the clouds deform with the skinning and
   any mesh can be washed — pattern layers and ink are optional.

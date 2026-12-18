@@ -27,7 +27,12 @@ import com.badlogic.gdx.utils.JsonValue;
  * @param scale      {@code u_wcScale}: cloud frequency in mesh units (lower = larger pools)
  * @param bleed      {@code u_wcBleed}: domain-warp strength of the wet-on-wet pigment bleeding
  * @param edgeDarken {@code u_wcEdgeDarken}: coffee-stain drying rim intensity ({@code 0} = off)
- * @param edgeWidth  {@code u_wcEdgeWidth}: width of that rim in mesh units
+ * @param edgeWidth  {@code u_wcEdgeWidth}: width of that rim in mesh units, measured <b>outward
+ *                   from the ink stroke edge</b> ({@code u_inkHalfWidth}) — it is drawn next to the
+ *                   ink line, so it needs a distance map whose {@code distanceRange} covers
+ *                   {@code halfWidth + edgeWidth} (the mesheditor bakes that range while the wash
+ *                   is active). A rim is a visible band on screen only when it is a share of the
+ *                   mesh: roughly 0.5–2 % of the model's size
  */
 public record WatercolorInfo(boolean enabled, float strength, float scale, float bleed,
                              float edgeDarken, float edgeWidth) {
@@ -49,7 +54,8 @@ public record WatercolorInfo(boolean enabled, float strength, float scale, float
     public static final float MIN_EDGE_DARKEN = 0f;
     public static final float MAX_EDGE_DARKEN = 1f;
     public static final float MIN_EDGE_WIDTH = 0.01f;
-    public static final float MAX_EDGE_WIDTH = 2f;
+    /** Mesh units: a 1500-unit model needs a rim of tens of units (same limit as the editor). */
+    public static final float MAX_EDGE_WIDTH = 64f;
 
     /** Validates and clamps the authored values (NaN/infinite input falls back to the default). */
     public WatercolorInfo {
