@@ -14,6 +14,12 @@ package com.jb.rts.mesh.blend;
  * (column&nbsp;2 of the 4×4 matrix is the constant {@code (0,0,1,0)}). Missing bones of a frame
  * are identity — the loader fills them in, so every clip is dense.
  *
+ * <p><b>Identity means "bind pose", never "not authored in this frame".</b> A runtime frame is a
+ * standalone pose: it has no neighbours to inherit an unkeyed bone from. An exporter therefore has
+ * to resolve a sparse keyframe (channels inherited from the neighbouring keyframes, children
+ * following their parent, kinematic chains solved) before it writes that frame's matrices; writing
+ * only the bones the frame itself poses leaves every inherited bone at its bind pose.
+ *
  * <p>Frame {@code f} of bone {@code b} starts at
  * {@code (f * boneCount + b) * FLOATS_PER_MATRIX}.
  */
