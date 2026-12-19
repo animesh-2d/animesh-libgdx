@@ -20,6 +20,15 @@ flat in float v_patternFlow;
 flat in uint v_instancePatternMask;
 /** Per-instance palette row (0 = default). */
 flat in int v_instancePaletteRow;
+#ifdef MRT_WORLD_Z
+/**
+ * World z (metres) of this fragment. Only declared when the consumer compiles this stage with
+ * `#define MRT_WORLD_Z` (Map2D's plant batches): the VAT pipeline itself is 2D and renders straight
+ * to the screen, while a world renderer writes the height into a second render target (location 1)
+ * so a post-processing pass can grade / fog every world pixel by its depth.
+ */
+in float v_worldZ;
+#endif
 
 __TEXTURE_UNIFORM__
 uniform float u_hasTexture;  // 1.0 = sample u_texture instead of v_color
@@ -80,7 +89,15 @@ uniform vec3  u_debugColor;   // team colour painted where the mask is 1
 uniform vec2  u_localMin;     // bind-pose bounds: (minX, minY)
 uniform vec2  u_localSize;    // bind-pose bounds: (width, height), never 0
 
+#ifdef MRT_WORLD_Z
+// Multi-render-target world output: location 0 = ungraded colour, location 1 = world z (R16F in
+// the consumer's target). Defined by the consumer; without it this stage is byte-identical to the
+// single-output screen pass MeshPlayer and the VAT demo compile.
+layout(location = 0) out vec4 fragColor;
+layout(location = 1) out float outWorldZ;
+#else
 out vec4 fragColor;
+#endif
 
 /**
  * Emissive test mask glued to the rest pose.
@@ -553,4 +570,8 @@ void main() {
         }
     }
     fragColor = mix(vec4(rgb, base.a), u_overrideColor, u_useOverride);
+#ifdef MRT_WORLD_Z
+    // The height of the world point this fragment shades (never graded here: a post pass does it).
+    outWorldZ = v_worldZ;
+#endif
 }
