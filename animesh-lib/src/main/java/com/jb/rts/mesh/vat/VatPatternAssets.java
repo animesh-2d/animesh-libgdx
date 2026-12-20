@@ -15,10 +15,15 @@ import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.jb.rts.mesh.blend.ColorPalette;
+import com.jb.rts.mesh.pattern.MotifInfo;
+import com.jb.rts.mesh.pattern.PatternData;
 import com.jb.rts.mesh.pattern.PatternFlowAtlas;
 import com.jb.rts.mesh.pattern.PatternFlowInfo;
 import com.jb.rts.mesh.pattern.PatternLayerInfo;
 import com.jb.rts.mesh.pattern.PatternSetInfo;
+import com.jb.rts.mesh.pattern.bake.FlowSolve;
+import com.jb.rts.mesh.pattern.bake.MotifAtlasPack;
+import com.jb.rts.mesh.pattern.bake.MotifTileBake;
 
 import java.nio.ByteBuffer;
 
@@ -27,6 +32,15 @@ import java.nio.ByteBuffer;
  * coordinate <b>texture array</b> and a flow <b>direction</b> texture array (both with one slice
  * per connected object, version 14) plus a 256-wide palette texture with one row per palette
  * variant (4 rows by default).
+ *
+ * <p><b>Version 17: no pattern images.</b> Up to version 16 the textures above were read from PNG
+ * files beside the export ({@code patterns_atlas.png}, {@code pattern_mask_<bit>.png},
+ * {@code pattern_flow.png}, {@code pattern_flow_coord.png}). Version 17 ships the <i>authored
+ * data</i> in the JSON instead ({@link PatternData}, {@link PatternSetInfo#data()}) and this class
+ * bakes the same textures from it at load time: the index atlas from each layer's motif geometry
+ * ({@link MotifTileBake} + {@link MotifAtlasPack}), the masks from the authored coverage grids and
+ * the flow pairs from the authored direction grids plus {@link FlowSolve}. Both generations load
+ * through the same {@code load} entry points; {@code exportDir} is simply unused by version 17.
  *
  * <p>Load once per export (or per faction, when the palette differs) and hand the object to every
  * {@link VatInstancedMesh} that draws that mesh. The batch only binds the textures and uploads the
@@ -76,6 +90,15 @@ public final class VatPatternAssets implements Disposable {
     private final ColorPalette sourcePalette;
     /** Decode range shared by every per-object map, or {@code null} for a pre-14 export. */
     private final float[] sharedFlowRange;
+    /** Atlas edge in texels, i.e. the size of the {@link #atlas} texture actually uploaded. */
+    private final int atlasSize;
+    /**
+     * Where each layer's motif tile landed in the atlas ({@link MotifAtlasPack}, version 17), or
+     * {@code null} when the rects are the ones the export JSON declares (version 16). The derived
+     * rect replaces {@link PatternLayerInfo#atlasU0()}..{@link PatternLayerInfo#atlasV1()} and the
+     * faded detail values replace its {@code dominantIndex}/{@code averageCoverage}.
+     */
+    private final MotifAtlasPack.LayerTile[] layerTiles;
 
     /**
      * Packed layer uniforms, uploaded once in {@link #applyUniforms(ShaderProgram)}.
@@ -96,7 +119,7 @@ public final class VatPatternAssets implements Disposable {
     private VatPatternAssets(PatternSetInfo info, Texture atlas, TextureArray masks,
                              TextureArray flows, TextureArray flowDirections, Texture palette,
                              Pixmap palettePixmap, int paletteRows, ColorPalette sourcePalette,
-                             float[] sharedFlowRange) {
+                             float[] sharedFlowRange, MotifAtlasPack.LayerTile[] layerTiles) {
         this.info = info;
         this.atlas = atlas;
         this.masks = masks;
@@ -107,6 +130,8 @@ public final class VatPatternAssets implements Disposable {
         this.paletteRows = paletteRows;
         this.sourcePalette = sourcePalette;
         this.sharedFlowRange = sharedFlowRange;
+        this.layerTiles = layerTiles;
+        this.atlasSize = atlas != null ? atlas.getWidth() : info.atlasSize();
         packLayers();
     }
 
@@ -205,13 +230,10 @@ public final class VatPatternAssets implements Disposable {
         return load(info, exportDir, palette, DEFAULT_PALETTE_ROWS);
     }
 
-    /** Loads the sidecar images with an explicit number of 256-wide palette rows. */
+    /** Loads the sidecar images (or, from version 17 on, bakes the textures) with an explicit row count. */
     public static VatPatternAssets load(PatternSetInfo info, FileHandle exportDir,
                                         ColorPalette palette, int paletteRows) {
         if (info == null || !info.hasLayers()) return null;
-        if (exportDir == null) {
-            throw new IllegalArgumentException("exportDir must not be null");
-        }
         if (info.layerCount() > MAX_LAYERS) {
             throw new IllegalArgumentException("Pattern has " + info.layerCount()
                 + " layers, but this renderer supports at most " + MAX_LAYERS
@@ -219,6 +241,14 @@ public final class VatPatternAssets implements Disposable {
         }
         if (paletteRows <= 0) {
             throw new IllegalArgumentException("paletteRows must be > 0, was " + paletteRows);
+        }
+        if (info.hasData()) {
+            // Version 17: nothing to read from disk. exportDir may be null (a .vat sidecar or a
+            // parsed MeshExport carries the whole data block already).
+            return loadBaked(info, palette, paletteRows);
+        }
+        if (exportDir == null) {
+            throw new IllegalArgumentException("exportDir must not be null");
         }
 
         Texture atlas = null;
@@ -254,7 +284,8 @@ public final class VatPatternAssets implements Disposable {
 
             float[] sharedRange = info.perObjectFlow() ? sharedRange(info) : null;
             VatPatternAssets assets = new VatPatternAssets(info, atlas, masks, flows,
-                flowDirections, paletteTexture, palettePixmap, paletteRows, palette, sharedRange);
+                flowDirections, paletteTexture, palettePixmap, paletteRows, palette, sharedRange,
+                null);
             // Every row starts as the authored palette; a caller can replace rows 1..N with
             // faction variants without ever exposing an uninitialised (transparent) row.
             for (int row = 0; row < paletteRows; row++) {
@@ -272,8 +303,148 @@ public final class VatPatternAssets implements Disposable {
         }
     }
 
+    /**
+     * Bakes every pattern texture of a version-17 set from its data blocks
+     * ({@link PatternSetInfo#data()}):
+     * <ul>
+     *   <li><b>atlas</b> — each layer's motif geometry is rasterised into a palette-index tile
+     *       ({@link MotifTileBake}) and the tiles are packed with {@link MotifAtlasPack}, which
+     *       also yields the per-layer {@code atlasRect} and the faded detail values;</li>
+     *   <li><b>masks</b> — the authored coverage grids, normalised into the red channel exactly
+     *       like the grayscale PNGs of older exports;</li>
+     *   <li><b>flow</b> — the direction grids come straight from the JSON; the coordinates are
+     *       solved here ({@link FlowSolve}) with the same units per texel the editor used, then
+     *       encoded as 16-bit per axis against one shared range.</li>
+     * </ul>
+     */
+    private static VatPatternAssets loadBaked(PatternSetInfo info, ColorPalette palette,
+                                              int paletteRows) {
+        PatternData data = info.data();
+        PatternLayerInfo[] layers = info.layers();
+        Texture atlas = null;
+        TextureArray masks = null;
+        TextureArray flows = null;
+        TextureArray flowDirections = null;
+        Pixmap palettePixmap = null;
+        Texture paletteTexture = null;
+        try {
+            float[] paletteAlpha = paletteAlpha(palette);
+            MotifTileBake.Tile[] tiles = new MotifTileBake.Tile[layers.length];
+            for (int i = 0; i < layers.length; i++) {
+                MotifInfo motif = data.motif(i);
+                if (motif == null) continue;   // layer without motif: unbound, never drawn
+                tiles[i] = MotifTileBake.bake(MotifAtlasPack.DEFAULT_TILE_SIZE, motif.xy(),
+                    motif.triangles(), motif.colors(), paletteAlpha);
+            }
+            MotifAtlasPack.Atlas packed = MotifAtlasPack.pack(tiles, info.atlasSize());
+            atlas = indexAtlasTexture(packed.pixels(), packed.size());
+            configure(atlas, TextureFilter.Nearest);
+
+            masks = maskArrayFromData(data, layers.length, info.maskSize());
+            masks.setFilter(TextureFilter.Linear, TextureFilter.Linear);
+            masks.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+
+            BakedFlow bakedFlow = createDataFlowArrays(info, data);
+            flows = bakedFlow.coordinates();
+            flowDirections = bakedFlow.directions();
+
+            palettePixmap = new Pixmap(256, paletteRows, Pixmap.Format.RGBA8888);
+            palettePixmap.setBlending(Pixmap.Blending.None);
+            paletteTexture = new Texture(palettePixmap);
+            configure(paletteTexture, TextureFilter.Nearest);
+
+            VatPatternAssets assets = new VatPatternAssets(info, atlas, masks, flows,
+                flowDirections, paletteTexture, palettePixmap, paletteRows, palette,
+                bakedFlow.sharedRange(), packed.layers());
+            for (int row = 0; row < paletteRows; row++) {
+                assets.updatePalette(row, palette);
+            }
+            return assets;
+        } catch (RuntimeException e) {
+            disposeQuietly(atlas);
+            disposeQuietly(masks);
+            disposeQuietly(flows);
+            disposeQuietly(flowDirections);
+            disposeQuietly(paletteTexture);
+            disposeQuietly(palettePixmap);
+            throw e;
+        }
+    }
+
     /** Both per-object flow texture arrays a version-14 pattern needs. */
     private record FlowArrays(TextureArray coordinates, TextureArray directions) {}
+
+    /** The flow arrays of a version-17 set plus the shared coordinate range they were encoded with. */
+    private record BakedFlow(TextureArray coordinates, TextureArray directions,
+                             float[] sharedRange) {
+    }
+
+    /** Palette alpha per index for the motif bake; an absent palette means "all opaque". */
+    private static float[] paletteAlpha(ColorPalette palette) {
+        if (palette == null || palette.size() <= 0) return new float[0];
+        float[] alpha = new float[palette.size()];
+        for (int i = 0; i < alpha.length; i++) alpha[i] = palette.alpha(i);
+        return alpha;
+    }
+
+    /**
+     * Uploads the packed index atlas. The pixels are packed {@code 0xAARRGGBB} with {@code A} =
+     * coverage (the editor's layout, see {@link MotifTileBake}); a PNG of the atlas used to arrive
+     * as the bytes {@code R, G, B, A}, which is exactly this conversion per texel.
+     */
+    private static Texture indexAtlasTexture(int[] pixels, int size) {
+        Pixmap pixmap = new Pixmap(size, size, Pixmap.Format.RGBA8888);
+        try {
+            pixmap.setBlending(Pixmap.Blending.None);
+            ByteBuffer bytes = pixmap.getPixels();
+            int count = Math.min(pixels.length, size * size);
+            for (int i = 0; i < count; i++) {
+                int p = pixels[i];
+                int o = i * 4;
+                bytes.put(o, (byte) ((p >> 16) & 0xFF));       // R = palette index A
+                bytes.put(o + 1, (byte) ((p >> 8) & 0xFF));    // G = palette index B
+                bytes.put(o + 2, (byte) (p & 0xFF));           // B = blend A->B
+                bytes.put(o + 3, (byte) ((p >>> 24) & 0xFF));  // A = coverage
+            }
+            return new Texture(pixmap);
+        } finally {
+            pixmap.dispose();
+        }
+    }
+
+    /**
+     * Builds the mask array from the authored coverage grids: one slice per layer, coverage in R
+     * (G/B = 0, A = 255) — the same layout {@link #toCoveragePixmap(Pixmap)} produces for a
+     * grayscale mask PNG, so the shader's {@code .r} sample reads the painted coverage either way.
+     */
+    private static TextureArray maskArrayFromData(PatternData data, int layerCount, int maskSize) {
+        Pixmap[] coverage = new Pixmap[layerCount];
+        try {
+            for (int i = 0; i < layerCount; i++) {
+                byte[] mask = data.mask(i);
+                if (mask == null) {
+                    throw new IllegalStateException("Pattern layer " + i + " has no coverage mask "
+                        + "in the version-17 data block (pattern.layers[" + i + "].mask).");
+                }
+                Pixmap pixmap = new Pixmap(maskSize, maskSize, Pixmap.Format.RGBA8888);
+                coverage[i] = pixmap;
+                pixmap.setBlending(Pixmap.Blending.None);
+                ByteBuffer bytes = pixmap.getPixels();
+                int texels = Math.min(mask.length, maskSize * maskSize);
+                for (int t = 0; t < texels; t++) {
+                    int o = t * 4;
+                    bytes.put(o, mask[t]);
+                    bytes.put(o + 1, (byte) 0);
+                    bytes.put(o + 2, (byte) 0);
+                    bytes.put(o + 3, (byte) 0xFF);
+                }
+            }
+            return new TextureArray(new PixmapArrayData(coverage));
+        } finally {
+            // The array constructor uploaded the bytes above; the pixmaps are dead afterwards.
+            for (Pixmap pixmap : coverage) disposeQuietly(pixmap);
+        }
+    }
 
     /**
      * Loads the per-layer coverage masks into one texture array with the <b>coverage in the red
@@ -623,6 +794,116 @@ public final class VatPatternAssets implements Disposable {
         return pixmap;
     }
 
+    /**
+     * Builds the two flow texture arrays of a version-17 set: the authored direction grids (angle
+     * R, confidence G) and the <b>coordinates solved here</b>.
+     *
+     * <p>The editor solved each object's field with {@code unitsPerTexel = worldSpan / max(w, h)}
+     * and encoded the result as 16-bit per axis against the pattern-wide range; both are repeated
+     * here, so the runtime samples the same coordinates with the same range uniform it uploads for
+     * a version-14 export. Uncovered texels (confidence {@code 0}) stay transparent — the shader
+     * falls back to the rigid world lattice there, exactly like the editor's coordinate grid.</p>
+     *
+     * @throws IllegalStateException when the fields differ in size, or no field carries directions
+     */
+    private static BakedFlow createDataFlowArrays(PatternSetInfo info, PatternData data) {
+        PatternFlowInfo[] fields = info.flowFields();
+        if (fields.length == 0) return new BakedFlow(null, null, null);
+        int depth = 0;
+        int size = 0;
+        for (PatternFlowInfo field : fields) {
+            depth = Math.max(depth, field.index() + 1);
+            if (field.width() != field.height()) {
+                throw new IllegalStateException("Flow field " + field.index() + " is "
+                    + field.width() + "x" + field.height() + "; a flow texture array needs square"
+                    + " slices.");
+            }
+            if (size == 0) {
+                size = field.width();
+            } else if (field.width() != size) {
+                throw new IllegalStateException("Flow field " + field.index() + " is "
+                    + field.width() + "x" + field.height() + " but the first field is " + size
+                    + "x" + size + " (a texture array needs equal sizes).");
+            }
+        }
+
+        FlowSolve.Result[] solved = new FlowSolve.Result[depth];
+        byte[][] confidenceGrid = new byte[depth][];
+        float minU = Float.MAX_VALUE, maxU = -Float.MAX_VALUE;
+        float minV = Float.MAX_VALUE, maxV = -Float.MAX_VALUE;
+        boolean any = false;
+        for (PatternFlowInfo field : fields) {
+            byte[] dirs = data.flowDirections(field.index());
+            if (dirs == null) continue;
+            int n = field.width() * field.height();
+            byte[] angles = new byte[n];
+            byte[] confidence = new byte[n];
+            boolean hasData = false;
+            for (int i = 0; i < n; i++) {
+                angles[i] = dirs[i * 2];
+                confidence[i] = dirs[i * 2 + 1];
+                if (confidence[i] != 0) hasData = true;
+            }
+            if (!hasData) continue;
+            FlowSolve.Result result = FlowSolve.solve(field.width(), field.height(), angles,
+                confidence, info.worldSpan() / (double) Math.max(field.width(), field.height()));
+            solved[field.index()] = result;
+            confidenceGrid[field.index()] = confidence;
+            minU = Math.min(minU, result.minU());
+            maxU = Math.max(maxU, result.maxU());
+            minV = Math.min(minV, result.minV());
+            maxV = Math.max(maxV, result.maxV());
+            any = true;
+        }
+        if (!any) {
+            throw new IllegalStateException("Pattern declares " + fields.length + " flow field(s) "
+                + "but no flow direction grid (pattern.flowFields[].directions).");
+        }
+        float rangeU = maxU - minU;
+        float rangeV = maxV - minV;
+        if (rangeU <= 1e-9f) rangeU = 1f;
+        if (rangeV <= 1e-9f) rangeV = 1f;
+        float[] shared = new float[]{minU, maxU, minV, maxV};
+
+        Pixmap[] coordPixmaps = new Pixmap[depth];
+        Pixmap[] dirPixmaps = new Pixmap[depth];
+        TextureArray coordinates = null;
+        TextureArray directions = null;
+        try {
+            for (int i = 0; i < depth; i++) {
+                dirPixmaps[i] = directionPixmap(data.flowDirections(i), size);
+            }
+            Pixmap reference = null;
+            for (int i = 0; i < depth; i++) {
+                if (solved[i] == null) continue;
+                coordPixmaps[i] = coordinatePixmap(solved[i], confidenceGrid[i], minU, minV,
+                    rangeU, rangeV, size);
+                if (reference == null) reference = coordPixmaps[i];
+            }
+            // An index without a solved field repeats the first map (like the single field of a
+            // pre-14 export), so no object ever samples an uninitialised slice.
+            for (int i = 0; i < depth; i++) {
+                if (coordPixmaps[i] == null) coordPixmaps[i] = copyPixmap(reference);
+            }
+
+            coordinates = new TextureArray(new PixmapArrayData(coordPixmaps));
+            coordinates.setFilter(TextureFilter.Linear, TextureFilter.Linear);
+            coordinates.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+            directions = new TextureArray(new PixmapArrayData(dirPixmaps));
+            // Same reason as the file path: the angle wraps from 255 back to 0.
+            directions.setFilter(TextureFilter.Nearest, TextureFilter.Nearest);
+            directions.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+            return new BakedFlow(coordinates, directions, shared);
+        } catch (RuntimeException e) {
+            disposeQuietly(coordinates);
+            disposeQuietly(directions);
+            throw e;
+        } finally {
+            disposePixmaps(coordPixmaps);
+            disposePixmaps(dirPixmaps);
+        }
+    }
+
     /** Pattern-wide decode range of a version-14 export (all maps share it). */
     private static float[] sharedRange(PatternSetInfo info) {
         float minU = Float.MAX_VALUE, maxU = -Float.MAX_VALUE;
@@ -635,6 +916,53 @@ public final class VatPatternAssets implements Disposable {
         }
         if (minU > maxU || minV > maxV) return new float[]{0f, 1f, 0f, 1f};
         return new float[]{minU, maxU, minV, maxV};
+    }
+
+    /** One direction slice from the authored grid (angle R, confidence G), or a zero slice. */
+    private static Pixmap directionPixmap(byte[] dirs, int size) {
+        Pixmap pixmap = new Pixmap(size, size, Pixmap.Format.RGBA8888);
+        pixmap.setBlending(Pixmap.Blending.None);
+        if (dirs == null) return pixmap;   // transparent: angle 0, confidence 0 = world lattice
+        ByteBuffer bytes = pixmap.getPixels();
+        int texels = Math.min(size * size, dirs.length / 2);
+        for (int i = 0; i < texels; i++) {
+            int o = i * 4;
+            bytes.put(o, dirs[i * 2]);            // R = angle
+            bytes.put(o + 1, dirs[i * 2 + 1]);    // G = confidence
+            bytes.put(o + 2, (byte) 0);
+            bytes.put(o + 3, (byte) 0xFF);
+        }
+        return pixmap;
+    }
+
+    /**
+     * One coordinate slice: {@code R:G = u}, {@code B:A = v}, both 16-bit against the shared range,
+     * covered texels only — the same encoding the editor's coordinate grid used.
+     */
+    private static Pixmap coordinatePixmap(FlowSolve.Result result, byte[] confidence,
+                                           float minU, float minV, float rangeU, float rangeV,
+                                           int size) {
+        Pixmap pixmap = new Pixmap(size, size, Pixmap.Format.RGBA8888);
+        pixmap.setBlending(Pixmap.Blending.None);
+        ByteBuffer bytes = pixmap.getPixels();
+        int w = result.width();
+        int h = result.height();
+        for (int y = 0; y < h && y < size; y++) {
+            for (int x = 0; x < w && x < size; x++) {
+                int index = y * w + x;
+                if ((confidence[index] & 0xFF) == 0) continue;
+                int u = Math.max(0, Math.min(65535,
+                    Math.round((result.coordU()[index] - minU) / rangeU * 65535f)));
+                int v = Math.max(0, Math.min(65535,
+                    Math.round((result.coordV()[index] - minV) / rangeV * 65535f)));
+                int o = (y * size + x) * 4;
+                bytes.put(o, (byte) (u >> 8));
+                bytes.put(o + 1, (byte) u);
+                bytes.put(o + 2, (byte) (v >> 8));
+                bytes.put(o + 3, (byte) v);
+            }
+        }
+        return pixmap;
     }
 
     /**
@@ -697,7 +1025,7 @@ public final class VatPatternAssets implements Disposable {
             info.perObjectFlow() ? 1f : 0f);
         shader.setUniformi(VatShaders.UNIFORM_PATTERN_LAYER_COUNT, info.layerCount());
         shader.setUniformf(VatShaders.UNIFORM_PATTERN_WORLD_SPAN, info.worldSpan());
-        shader.setUniformf(VatShaders.UNIFORM_PATTERN_ATLAS_SIZE, info.atlasSize());
+        shader.setUniformf(VatShaders.UNIFORM_PATTERN_ATLAS_SIZE, atlasSize);
         shader.setUniformi(VatShaders.UNIFORM_PATTERN_PALETTE_ROWS, paletteRows);
         shader.setUniform4fv(VatShaders.UNIFORM_PATTERN_RECT, rects, 0, MAX_LAYERS);
         shader.setUniform4fv(VatShaders.UNIFORM_PATTERN_RANGE, ranges, 0, MAX_LAYERS);
@@ -738,10 +1066,14 @@ public final class VatPatternAssets implements Disposable {
         for (int i = 0; i < layers.length; i++) {
             PatternLayerInfo layer = layers[i];
             int r = i * 4;
-            rects[r] = layer.atlasU0();
-            rects[r + 1] = layer.atlasV0();
-            rects[r + 2] = layer.atlasU1();
-            rects[r + 3] = layer.atlasV1();
+            // Version 17 derives the rect (and the distance-fade detail) from the packed atlas; a
+            // version-16 export declares it in the JSON.
+            MotifAtlasPack.LayerTile tile = layerTiles != null && i < layerTiles.length
+                ? layerTiles[i] : null;
+            rects[r] = tile != null ? tile.u0() : layer.atlasU0();
+            rects[r + 1] = tile != null ? tile.v0() : layer.atlasV0();
+            rects[r + 2] = tile != null ? tile.u1() : layer.atlasU1();
+            rects[r + 3] = tile != null ? tile.v1() : layer.atlasV1();
 
             PatternFlowInfo flow = info.flow(layer.flowIndex());
             if (sharedFlowRange != null) {
@@ -779,8 +1111,8 @@ public final class VatPatternAssets implements Disposable {
 
             bits[r] = layer.bit();
             bits[r + 1] = layer.blend().code();
-            bits[r + 2] = layer.dominantIndex();
-            bits[r + 3] = layer.averageCoverage();
+            bits[r + 2] = tile != null ? tile.dominantIndex() : layer.dominantIndex();
+            bits[r + 3] = tile != null ? tile.averageCoverage() : layer.averageCoverage();
         }
     }
 

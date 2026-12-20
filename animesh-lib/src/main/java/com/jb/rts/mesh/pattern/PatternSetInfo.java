@@ -49,6 +49,13 @@ public final class PatternSetInfo {
      * export, and {@link com.jb.rts.mesh.vat.VatRimAssets} turns it into GL resources.
      */
     private final RimSetInfo rim;
+    /**
+     * Version-17 data blocks ({@code layers[].mask}, {@code layers[].motif},
+     * {@code flowFields[].directions}) the runtime bakes the pattern textures from, or
+     * {@code null} for a pre-17 export that still ships the images as files. See
+     * {@link PatternData}.
+     */
+    private final PatternData data;
 
     /**
      * Creates a validated set.
@@ -118,6 +125,21 @@ public final class PatternSetInfo {
                           int version, int flowSize,
                           PatternFlowAtlas flowAtlas, PatternFlowAtlas flowCoordAtlas,
                           WatercolorInfo watercolor, RimSetInfo rim) {
+        this(maskSize, worldSpan, atlasSize, atlasFile, layers, flowFields, version, flowSize,
+            flowAtlas, flowCoordAtlas, watercolor, rim, null);
+    }
+
+    /**
+     * Canonical form: everything above plus the version-17 data blocks ({@link PatternData}).
+     *
+     * @param data the mask / motif / flow-direction data of a version-17 export, or {@code null}
+     *             for a pre-17 export whose pattern images still live beside the JSON
+     */
+    private PatternSetInfo(int maskSize, float worldSpan, int atlasSize, String atlasFile,
+                           PatternLayerInfo[] layers, PatternFlowInfo[] flowFields,
+                           int version, int flowSize,
+                           PatternFlowAtlas flowAtlas, PatternFlowAtlas flowCoordAtlas,
+                           WatercolorInfo watercolor, RimSetInfo rim, PatternData data) {
         if (maskSize < 16 || maskSize > 4096) {
             throw new IllegalArgumentException("maskSize must be 16..4096, was " + maskSize);
         }
@@ -170,6 +192,7 @@ public final class PatternSetInfo {
         this.flowCoordAtlas = flowCoordAtlas;
         this.watercolor = watercolor;
         this.rim = rim;
+        this.data = data;
 
         // A skeleton layer samples its flow map; a missing field would otherwise sample the
         // neutral fallback and silently paint a different marking. Planar layers do not use the
@@ -229,7 +252,10 @@ public final class PatternSetInfo {
             PatternFlowAtlas.fromJson(node.get("flowAtlas")),
             PatternFlowAtlas.fromJson(node.get("flowCoordAtlas")),
             WatercolorInfo.fromJson(node.get("watercolor")),
-            RimSetInfo.fromJson(node.get("rim")));
+            RimSetInfo.fromJson(node.get("rim")),
+            // Version 17: no pattern images, the block carries the masks, motif geometry and
+            // flow directions itself. Older exports return null here and keep the file path.
+            PatternData.fromJson(node));
     }
 
     /** Square edge of every coverage mask. */
@@ -306,6 +332,23 @@ public final class PatternSetInfo {
     /** True when at least one flow map type is packed into a grid (version 15). */
     public boolean hasFlowAtlas() {
         return flowAtlas != null || flowCoordAtlas != null;
+    }
+
+    /**
+     * Version-17 data blocks (masks, motif geometry, flow directions), or {@code null} when the
+     * export predates version 17 and its pattern textures still come from image files. See
+     * {@link PatternData}.
+     */
+    public PatternData data() {
+        return data;
+    }
+
+    /**
+     * True when the pattern textures must be baked from {@link #data()} instead of loaded from
+     * image files beside the export.
+     */
+    public boolean hasData() {
+        return data != null;
     }
 
     /**

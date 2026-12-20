@@ -25,6 +25,17 @@ import java.util.Locale;
  * per-instance mask the pattern layers use ({@link PatternLayerInfo#bit()}), so a game can switch
  * the outline per instance with {@link #maskBit()} — independent of any layer's draw order.</p>
  *
+ * <p><b>Where the map comes from.</b> The map is baked for <i>one</i> mesh: it is only meaningful
+ * in that mesh's pattern-UV space, so no two meshes may share one. Since export version 17 the
+ * block ships the <b>authored input</b> instead of a baked image: {@link #objects()} lists the ink
+ * edges of every connected object (canonical {@link InkEdgeKey}s), {@link #vertices()} their
+ * bind-pose coordinates and {@link #islands()} the pattern-UV rectangle each object lives in.
+ * {@link com.jb.rts.mesh.pattern.bake.InkMapBake} rebuilds the identical map at load time, so the
+ * ink block is self-contained — the same data works in a JSON export and in a
+ * {@code <mesh>.pattern.json} sidecar of a baked {@code .vat}. A version-16 (and older) export
+ * still names a baked image: {@code mapFile}, optionally a cell {@link #mapRect()} inside the
+ * export's own {@code <export>.patterns/atlas.png}, plus both decode ranges.</p>
+ *
  * <p>This class is deliberately free of GL types so a loader can parse it without a window.
  * {@code com.jb.rts.mesh.vat.VatInkAssets} turns it into a texture, uniforms and a disposable
  * runtime object. Values are clamped exactly like the editor's {@code InkSet#effectiveWidth()}
@@ -49,7 +60,23 @@ public record InkSetInfo(
     String mapFile,
     int mapSize,
     float distanceRange,
-    float arcRange) {
+    float arcRange,
+    /** Cell of the map inside its {@code mapFile} atlas, or {@code null} when the file is the map. */
+    AtlasRect mapRect,
+    /**
+     * Bind-pose {@code x, y} pairs ({@code double[2n]}) of the vertices the ink edges reference
+     * (version 17+, {@code pattern.ink.vertices}). The keys in {@link #objects()} are indices into
+     * this list, so the outline can be baked from the sidecar alone.
+     */
+    double[] vertices,
+    /**
+     * Island rectangles ({@code pattern.ink.islands}, version 17+): the pattern-UV rectangle and
+     * world origin of every connected object. {@link #objects()} entries are paired with these by
+     * {@code objectId}.
+     */
+    com.jb.rts.mesh.pattern.bake.InkMapBake.Island[] islands,
+    /** Authored ink edges per connected object ({@code pattern.ink.objects}, version 17+). */
+    InkEdgeSet[] objects) {
 
     /** Bits the per-instance pattern mask can address (the ink pass uses one of them). */
     public static final int MAX_MASK_BITS = 32;
@@ -71,7 +98,11 @@ public record InkSetInfo(
     public static final int DEFAULT_MAP_SIZE = 1024;
     public static final int MAX_MAP_SIZE = 2048;
 
-    /** Sidecar written next to a JSON / {@code .vat} export. */
+    /**
+     * Default {@code mapFile}: the pre-atlas sidecar name. An export that owns its pattern images in
+     * the {@code <export>.patterns/} folder names its atlas there ({@code atlas.png}) and points
+     * {@code mapRect} at the ink cell; a file holding only the map keeps working without a rect.
+     */
     public static final String DEFAULT_MAP_FILE = "pattern_ink.png";
 
     /** {@link #motif()} ids of the editor; the shader receives {@link #motifCode()}. */
@@ -115,6 +146,13 @@ public record InkSetInfo(
             : Math.max(MIN_MAP_SIZE, Math.min(MAX_MAP_SIZE, mapSize));
         distanceRange = Math.max(0f, finite(distanceRange, 0f));
         arcRange = Math.max(0f, finite(arcRange, 0f));
+        vertices = vertices != null ? vertices : new double[0];
+        if (vertices.length % 2 != 0) {
+            // Whole x,y pairs only: a truncated pair would shift every later edge key.
+            vertices = java.util.Arrays.copyOf(vertices, vertices.length - 1);
+        }
+        islands = islands != null ? islands : new com.jb.rts.mesh.pattern.bake.InkMapBake.Island[0];
+        objects = objects != null ? objects : new InkEdgeSet[0];
     }
 
     /**
@@ -146,18 +184,60 @@ public record InkSetInfo(
             node.getString("mapFile", DEFAULT_MAP_FILE),
             node.getInt("mapSize", DEFAULT_MAP_SIZE),
             node.getFloat("distanceRange", 0f),
-            node.getFloat("arcRange", 0f));
+            node.getFloat("arcRange", 0f),
+            // Optional: the cell inside the export's own atlas (absent for a plain map file).
+            AtlasRect.fromJson(node.get("mapRect")),
+            // Version 17+: the authored ink edges, their bind-pose vertices and the islands they
+            // live in, so the runtime bakes the map itself instead of loading an image.
+            doubles(node.get("vertices")),
+            com.jb.rts.mesh.pattern.bake.InkMapBake.Island.arrayFromJson(node.get("islands")),
+            InkEdgeSet.arrayFromJson(node.get("objects")));
+    }
+
+    private static double[] doubles(JsonValue node) {
+        if (node == null || !node.isArray()) return new double[0];
+        double[] out = new double[node.size];
+        int i = 0;
+        for (JsonValue v = node.child; v != null; v = v.next) out[i++] = v.asDouble();
+        return out;
+    }
+
+    /** True when the map is a cell of an atlas ({@code mapRect}) instead of a whole file. */
+    public boolean hasMapRect() {
+        return mapRect != null;
     }
 
     /**
      * True when the pass can actually draw something: the master switch is on, the bit is a valid
-     * instance-mask bit, the map file is named and both decode ranges are usable. A document whose
-     * ink was disabled (or whose map was never baked) loads with {@code active() == false}, and the
-     * runtime then needs neither a texture nor a uniform upload.
+     * instance-mask bit, and the map can be produced — either from the named image file with both
+     * decode ranges (version 16 and older) or by the runtime's own bake of {@link #objects()}
+     * (version 17+). A document whose ink was disabled (or whose map was never baked) loads with
+     * {@code active() == false}, and the runtime then needs neither a texture nor a uniform upload.
      */
     public boolean active() {
-        return enabled && bit >= 0 && !mapFile.isBlank()
-            && distanceRange > 0f && arcRange > 0f;
+        if (!enabled || bit < 0) return false;
+        if (baked()) return true;
+        return !mapFile.isBlank() && distanceRange > 0f && arcRange > 0f;
+    }
+
+    /**
+     * True when the block carries authored edges and the runtime bakes the distance map itself
+     * with {@link com.jb.rts.mesh.pattern.bake.InkMapBake} (version 17+, no image file).
+     */
+    public boolean baked() {
+        return objects.length > 0;
+    }
+
+    /**
+     * Island of the connected object {@code objectId}, or {@code null}. Used to pair an
+     * {@link #objects()} entry with the atlas rectangle its edge keys live in.
+     */
+    public com.jb.rts.mesh.pattern.bake.InkMapBake.Island islandFor(String objectId) {
+        if (objectId == null) return null;
+        for (com.jb.rts.mesh.pattern.bake.InkMapBake.Island island : islands) {
+            if (objectId.equals(island.objectId())) return island;
+        }
+        return null;
     }
 
     /** Authored stroke width / 2 in mesh units — the value the shader compares the distance to. */

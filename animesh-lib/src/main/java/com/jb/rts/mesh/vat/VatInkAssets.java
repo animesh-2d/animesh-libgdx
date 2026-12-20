@@ -1,4 +1,4 @@
-package com.jb.rts.mesh.vat;
+    package com.jb.rts.mesh.vat;
 
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.Pixmap;
@@ -10,11 +10,22 @@ import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.jb.rts.mesh.blend.ColorPalette;
+import com.jb.rts.mesh.pattern.AtlasRect;
 import com.jb.rts.mesh.pattern.InkSetInfo;
+import com.jb.rts.mesh.pattern.WatercolorInfo;
+import com.jb.rts.mesh.pattern.bake.InkMapBake;
 
 /**
- * GPU resources of the version-16 <b>comic ink outline</b>: the baked distance/arc map
- * ({@code pattern_ink.png}) and a 256-wide palette texture with one row per palette variant.
+ * GPU resources of the <b>comic ink outline</b>: the baked distance/arc map and a 256-wide palette
+ * texture with one row per palette variant.
+ *
+ * <p><b>Where the map comes from.</b> A version-17 export writes no image: {@code pattern.ink}
+ * carries the authored edges, their bind-pose vertices and the island rectangles, and
+ * {@link #load(FileHandle)} bakes the identical RGBA8 map with {@link InkMapBake} at load time
+ * (25 ms for the 236-edge {@code plant_alpha} at 1024², once per loaded mesh). A version-16 (or
+ * older) export still names a map image: the cell {@code mapFile} + {@code mapRect} declares —
+ * the ink cell of the export's own {@code <name>.patterns/atlas.png}; a file holding the map
+ * alone has no rect and loads whole.</p>
  *
  * <p>Load once per export (or per faction, when the palette differs) and hand the object to every
  * {@link VatInstancedMesh} that draws that mesh — exactly like {@link VatPatternAssets}. The batch
@@ -59,17 +70,27 @@ public final class VatInkAssets implements Disposable {
     private final int paletteRows;
     /** Palette the rows were initialised from, or {@code null} when the export has none. */
     private final ColorPalette sourcePalette;
+    /**
+     * Mesh units encoded by the map's {@code R:G} / {@code B:A} channels. A version-16 export
+     * declares them ({@link InkSetInfo#distanceRange()}); a version-17 export declares none and the
+     * runtime bake produces them, so the uniforms read them from here.
+     */
+    private final float distanceRange;
+    private final float arcRange;
 
     private boolean disposed;
 
     private VatInkAssets(InkSetInfo info, Texture map, Texture palette, Pixmap palettePixmap,
-                         int paletteRows, ColorPalette sourcePalette) {
+                         int paletteRows, ColorPalette sourcePalette,
+                         float distanceRange, float arcRange) {
         this.info = info;
         this.map = map;
         this.palette = palette;
         this.palettePixmap = palettePixmap;
         this.paletteRows = paletteRows;
         this.sourcePalette = sourcePalette;
+        this.distanceRange = distanceRange;
+        this.arcRange = arcRange;
     }
 
     /** Outline description this asset set was built from. */
@@ -80,6 +101,16 @@ public final class VatInkAssets implements Disposable {
     /** The baked distance/arc map (RGBA8, sampled in pattern UV space). */
     public Texture map() {
         return map;
+    }
+
+    /** Mesh units encoded by the map's {@code R:G} distance channel ({@code u_inkDistanceRange}). */
+    public float distanceRange() {
+        return distanceRange;
+    }
+
+    /** Mesh units encoded by the map's {@code B:A} arc channel ({@code u_inkArcRange}). */
+    public float arcRange() {
+        return arcRange;
     }
 
     /** 256-wide x {@link #paletteRows()} palette texture of the ink colour. */
@@ -148,8 +179,8 @@ public final class VatInkAssets implements Disposable {
         shader.setUniformi(VatShaders.UNIFORM_INK_PALETTE, PALETTE_UNIT);
         shader.setUniformf(VatShaders.UNIFORM_HAS_INK, 1f);
         shader.setUniformi(VatShaders.UNIFORM_INK_BIT, info.bit());
-        shader.setUniformf(VatShaders.UNIFORM_INK_DISTANCE_RANGE, info.distanceRange());
-        shader.setUniformf(VatShaders.UNIFORM_INK_ARC_RANGE, info.arcRange());
+        shader.setUniformf(VatShaders.UNIFORM_INK_DISTANCE_RANGE, distanceRange);
+        shader.setUniformf(VatShaders.UNIFORM_INK_ARC_RANGE, arcRange);
         shader.setUniformf(VatShaders.UNIFORM_INK_HALF_WIDTH, info.halfWidth());
         shader.setUniformf(VatShaders.UNIFORM_INK_FEATHER, info.feather());
         shader.setUniformf(VatShaders.UNIFORM_INK_OPACITY, info.opacity());
@@ -200,7 +231,73 @@ public final class VatInkAssets implements Disposable {
         InkSetInfo info = InkSetInfo.fromJson(pattern != null ? pattern.get("ink") : null);
         if (info == null || !info.active()) return null;
         ColorPalette palette = ColorPalette.fromJson(root.get("colors"));
+        if (info.baked()) {
+            // Version 17: no ink image at all. The block carries the edges, their bind-pose
+            // vertices and the islands, so the map is baked here; the watercolor block of the
+            // same JSON decides how far the map must encode for the drying rim.
+            WatercolorInfo wash = WatercolorInfo.fromJson(pattern.get("watercolor"));
+            return loadBaked(info, pattern.getFloat("worldSpan", 0f), wash, palette, paletteRows);
+        }
         return load(info, exportJson.parent(), palette, paletteRows);
+    }
+
+    /**
+     * Loads (and <b>bakes</b>) the map of a version-17 outline description. No directory and no
+     * file are involved: {@link InkMapBake} rebuilds the RGBA8 distance/arc map from the authored
+     * edges, so the result is byte-identical to the map a version-16 export used to ship.
+     *
+     * @param worldSpan   mesh units covered by the packed UV square (the pattern set's
+     *                    {@code worldSpan}); the islands' {@code worldMin*} bounds map into it
+     * @param info        parsed ink block (must be {@link InkSetInfo#active()}), carrying
+     *                    {@link InkSetInfo#objects()}, {@link InkSetInfo#vertices()} and
+     *                    {@link InkSetInfo#islands()}
+     * @param watercolor  the wash of the same document, or {@code null}: while it is
+     *                    {@link WatercolorInfo#active()} the map reserves range for the drying rim
+     *                    (it is drawn outside the stroke)
+     * @param palette     palette used for every row initially (may be {@code null} = white)
+     * @param paletteRows number of 256-wide palette rows
+     */
+    public static VatInkAssets loadBaked(InkSetInfo info, float worldSpan, WatercolorInfo watercolor,
+                                         ColorPalette palette, int paletteRows) {
+        if (info == null || !info.baked()) return null;
+        if (paletteRows <= 0) {
+            throw new IllegalArgumentException("paletteRows must be > 0, was " + paletteRows);
+        }
+        if (!(worldSpan > 0f)) {
+            throw new IllegalStateException("Ink block of bit " + info.bit() + " has no pattern "
+                + "worldSpan, so the edges cannot be placed in pattern-UV space.");
+        }
+        // The bake pairs the edges with their islands, applies the drying-rim allowance of an
+        // active wash and uses every island of the document as a blocker (see InkMapBake).
+        InkMapBake.Result baked = InkMapBake.bake(info, worldSpan, watercolor);
+        if (baked == null) return null;
+
+        Texture map = null;
+        try {
+            map = mapTexture(baked.rgba(), baked.size());
+            return build(info, map, palette, paletteRows, baked.distanceRange(), baked.arcRange());
+        } catch (RuntimeException e) {
+            disposeQuietly(map);
+            throw e;
+        }
+    }
+
+    /** Builds the RGBA8 map texture from baked bytes (one texel per pixel, no resampling). */
+    private static Texture mapTexture(byte[] rgba, int size) {
+        Pixmap pixmap = new Pixmap(size, size, Pixmap.Format.RGBA8888);
+        try {
+            pixmap.setBlending(Pixmap.Blending.None);
+            java.nio.ByteBuffer bytes = pixmap.getPixels();
+            bytes.clear();
+            bytes.put(rgba, 0, Math.min(rgba.length, size * size * 4));
+            bytes.flip();
+            Texture texture = new Texture(pixmap);
+            texture.setFilter(TextureFilter.Linear, TextureFilter.Linear);
+            texture.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+            return texture;
+        } finally {
+            pixmap.dispose();
+        }
     }
 
     /**
@@ -208,10 +305,13 @@ public final class VatInkAssets implements Disposable {
      *
      * <p>{@code exportDir} is the directory that holds the JSON; {@link InkSetInfo#mapFile()} is
      * resolved relative to it. A missing file fails loudly instead of drawing nothing, because that
-     * would hide an incomplete export.</p>
+     * would hide an incomplete export. A version-17 block has no map file: it is baked instead
+     * ({@link #loadBaked(InkSetInfo, float, WatercolorInfo, ColorPalette, int)}), and without a
+     * watercolor block there, so no drying-rim range is reserved; prefer
+     * {@link #load(FileHandle)}, which reads both blocks of the document.</p>
      *
      * @param info      parsed ink block (must be {@link InkSetInfo#active()})
-     * @param exportDir directory of the export JSON
+     * @param exportDir directory of the export JSON (unused by a baked block)
      * @param palette   palette used for every row initially (may be {@code null} = white)
      */
     public static VatInkAssets load(InkSetInfo info, FileHandle exportDir, ColorPalette palette) {
@@ -222,11 +322,19 @@ public final class VatInkAssets implements Disposable {
     public static VatInkAssets load(InkSetInfo info, FileHandle exportDir, ColorPalette palette,
                                     int paletteRows) {
         if (info == null || !info.active()) return null;
-        if (exportDir == null) {
-            throw new IllegalArgumentException("exportDir must not be null");
-        }
         if (paletteRows <= 0) {
             throw new IllegalArgumentException("paletteRows must be > 0, was " + paletteRows);
+        }
+        if (info.baked()) {
+            // A version-17 block has no map file and no worldSpan of its own: both live in the
+            // surrounding document, which this overload does not see.
+            throw new IllegalArgumentException("Ink block of bit " + info.bit() + " carries the "
+                + "authored edges (version 17) instead of a map file: load it from the document "
+                + "with VatInkAssets.load(FileHandle), or bake it with "
+                + "loadBaked(info, worldSpan, watercolor, palette, paletteRows).");
+        }
+        if (exportDir == null) {
+            throw new IllegalArgumentException("exportDir must not be null");
         }
         FileHandle file = exportDir.child(info.mapFile());
         if (!file.exists()) {
@@ -235,13 +343,26 @@ public final class VatInkAssets implements Disposable {
         }
 
         Texture map = null;
+        try {
+            map = loadMap(file, info);
+            map.setFilter(TextureFilter.Linear, TextureFilter.Linear);
+            map.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
+            return build(info, map, palette, paletteRows, info.distanceRange(), info.arcRange());
+        } catch (RuntimeException e) {
+            disposeQuietly(map);
+            throw e;
+        }
+    }
+
+    /**
+     * Uploads the palette texture next to an already created map texture and initialises every
+     * palette row. Consumes nothing: on failure the caller disposes {@code map}.
+     */
+    private static VatInkAssets build(InkSetInfo info, Texture map, ColorPalette palette,
+                                      int paletteRows, float distanceRange, float arcRange) {
         Pixmap palettePixmap = null;
         Texture paletteTexture = null;
         try {
-            map = new Texture(file);
-            map.setFilter(TextureFilter.Linear, TextureFilter.Linear);
-            map.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
-
             palettePixmap = new Pixmap(256, paletteRows, Pixmap.Format.RGBA8888);
             palettePixmap.setBlending(Pixmap.Blending.None);
             paletteTexture = new Texture(palettePixmap);
@@ -249,7 +370,7 @@ public final class VatInkAssets implements Disposable {
             paletteTexture.setWrap(TextureWrap.ClampToEdge, TextureWrap.ClampToEdge);
 
             VatInkAssets assets = new VatInkAssets(info, map, paletteTexture, palettePixmap,
-                paletteRows, palette);
+                paletteRows, palette, distanceRange, arcRange);
             // Every row starts as the authored palette; a caller can replace rows 1..N with
             // faction variants without ever exposing an uninitialised (transparent) row.
             for (int row = 0; row < paletteRows; row++) {
@@ -257,10 +378,44 @@ public final class VatInkAssets implements Disposable {
             }
             return assets;
         } catch (RuntimeException e) {
-            disposeQuietly(map);
             disposeQuietly(paletteTexture);
             disposeQuietly(palettePixmap);
             throw e;
+        }
+    }
+
+    /**
+     * Uploads the distance/arc map: the whole file when it holds the map alone (pre-atlas exports,
+     * no {@code mapRect}), or the cell the export's own atlas declares.
+     *
+     * <p>The cell is cut out on the <b>CPU</b> into a plain {@code mapSize}² texture, so the shader
+     * keeps sampling {@code u_inkMap} with {@code v_patternUv} and knows nothing about the atlas:
+     * neighbouring cells of the atlas can never bleed into the outline, and the decode ranges of
+     * {@link InkSetInfo} stay the only thing the shader needs. The crop copies pixels 1:1 from the
+     * atlas PNG ({@code Pixmap.drawPixmap} with the same source rectangle), so the RGBA bytes the
+     * bake wrote arrive unchanged.</p>
+     *
+     * @throws IllegalStateException when the declared cell does not fit the atlas image
+     */
+    private static Texture loadMap(FileHandle file, InkSetInfo info) {
+        AtlasRect rect = info.mapRect();
+        if (rect == null) return new Texture(file);
+        Pixmap atlas = new Pixmap(file);
+        Pixmap cell = null;
+        try {
+            if (rect.maxX() > atlas.getWidth() || rect.maxY() > atlas.getHeight()) {
+                throw new IllegalStateException("Ink map cell " + rect.width() + "x"
+                    + rect.height() + " at (" + rect.x() + "," + rect.y() + ") does not fit the "
+                    + "atlas '" + info.mapFile() + "' (" + atlas.getWidth() + "x"
+                    + atlas.getHeight() + ")");
+            }
+            cell = new Pixmap(rect.width(), rect.height(), Pixmap.Format.RGBA8888);
+            cell.setBlending(Pixmap.Blending.None);
+            cell.drawPixmap(atlas, 0, 0, rect.x(), rect.y(), rect.width(), rect.height());
+            return new Texture(cell);
+        } finally {
+            if (cell != null) cell.dispose();
+            atlas.dispose();
         }
     }
 

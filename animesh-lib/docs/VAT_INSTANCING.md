@@ -386,17 +386,26 @@ mask restricts the lattice** for both an RGBA mask and the editor's 8-bit graysc
 `VatDiagnosticPatternGlTest` (procedural mask only).
 
 
-## 3f. Comic ink outlines (version 16)
+## 3f. Comic ink outlines (version 16; version 17 ships the edges)
 
-The authored **ink edge set** — the outline the artist paints on the mesh in the editor — is baked
+The authored **ink edge set** — the outline the artist paints on the mesh in the editor — is turned
 into one distance/arc map and drawn by the same fragment stage that paints the patterns. It shares
 the `a_patternUv` space (so an ink-only document still needs that one stream) but nothing else:
 its own uniforms, its own palette and its own texture units.
 
+**Since export version 17 there is no ink image.** `pattern.ink` carries the authored edges
+(`objects[].edges`, canonical `min << 32 | max` keys), the bind-pose `vertices` those keys index
+and the `islands` they live in; `VatInkAssets.load` bakes the identical RGBA8 map with
+`InkMapBake.bake(InkSetInfo, worldSpan, watercolor)` at load time (including the drying-rim
+allowance of an active watercolor wash), so the export is self-contained and no two meshes can
+overwrite each other's outline. Version-16 and older exports still name a baked image
+(`mapFile` + optional `mapRect` inside the export's own atlas, plus `distanceRange`/`arcRange`)
+and keep loading whole.
+
 | Layer | Where it lives |
 |---|---|
-| map | `pattern_ink.png` — RGBA8 in pattern UV space: `R:G` = 16-bit **distance** to the tapered ribbon outline (mesh units, normalised by `ink.distanceRange`), `B:A` = 16-bit **along-stroke arc length** (normalised by `ink.arcRange`) |
-| metadata | `InkSetInfo` (parsed from `pattern.ink` of JSON v16 or the `.pattern.json` sidecar): `bit`, `enabled`, `width`, `feather`, `taperEnds`, `taperLength`, `opacity`, `color`/`paletteIndex`, `motif`, `motifRepeatLength`, `mapSize`, the two decode ranges |
+| map | v17: baked from `pattern.ink` at load (no file). v16: `pattern_ink.png` (or the ink cell of `<base>.patterns/atlas.png`) — RGBA8 in pattern UV space: `R:G` = 16-bit **distance** to the tapered ribbon outline (mesh units, normalised by the decode range), `B:A` = 16-bit **along-stroke arc length** (normalised too) |
+| metadata | `InkSetInfo` (parsed from `pattern.ink` of JSON v16/v17 or the `.pattern.json` sidecar): `bit`, `enabled`, `width`, `feather`, `taperEnds`, `taperLength`, `opacity`, `color`/`paletteIndex`, `motif`, `motifRepeatLength`, `mapSize`, the two decode ranges (v16) or `objects`/`vertices`/`islands` (v17) |
 | assets | `VatInkAssets`: map texture (unit **9**, **linear** filtering) + 256-wide × N-row ink palette (unit **10**, nearest) |
 | instance selection | the outline's **stable bit** of the same 32-bit `a_instancePatternMask` used by the layers |
 

@@ -1,6 +1,7 @@
 package com.jb.rts.mesh.pattern;
 
 import com.badlogic.gdx.utils.JsonReader;
+import com.jb.rts.mesh.pattern.bake.InkMapBake;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -140,14 +141,92 @@ class InkSetInfoTest {
     void maskBitTracksTheStableInstanceBit() {
         assertEquals(1 << 3, parse().maskBit());
         assertEquals(0x80000000, new InkSetInfo(31, true, null, 3f, 0.75f, true, 12f, 1f,
-            0f, 0f, 0f, 1f, -1, "solid", 24f, "pattern_ink.png", 1024, 2f, 10f).maskBit(),
+            0f, 0f, 0f, 1f, -1, "solid", 24f, "pattern_ink.png", 1024, 2f, 10f, null, null, null, null).maskBit(),
             "bit 31 must use the sign bit, not 1 << 32");
         assertTrue(parse().active());
     }
 
+    /**
+     * The map may be a cell of the export's own atlas: {@code mapRect} names the cell, a block
+     * without it (a file holding the map alone) keeps {@code mapRect == null} and loads whole.
+     */
+    @Test
+    void mapRectNamesTheCellInsideTheExportAtlas() {
+        assertNull(parse().mapRect(), "no mapRect -> the map file is the whole map");
+        assertFalse(parse().hasMapRect());
+
+        InkSetInfo cell = InkSetInfo.fromJson(new JsonReader().parse(
+            "{\"bit\":0,\"mapFile\":\"plant_alpha.patterns/atlas.png\",\"mapSize\":1024,"
+                + "\"mapRect\":[0,384,1024,1024],\"distanceRange\":2,\"arcRange\":10}"));
+        assertNotNull(cell.mapRect());
+        assertTrue(cell.hasMapRect());
+        assertEquals("plant_alpha.patterns/atlas.png", cell.mapFile());
+        assertEquals(new AtlasRect(0, 384, 1024, 1024), cell.mapRect());
+        assertEquals(1024, cell.mapRect().maxX());
+        assertEquals(1408, cell.mapRect().maxY());
+        assertTrue(cell.active(), "a cell of an atlas is a drawable outline like any other map");
+
+        assertNull(InkSetInfo.fromJson(new JsonReader().parse(
+            "{\"bit\":0,\"mapRect\":[0,0,8],\"distanceRange\":2,\"arcRange\":10}")).mapRect(),
+            "a rect with fewer than four values is ignored instead of guessing a cell");
+    }
+
+    /**
+     * Version 17 ships the authored edges instead of a map image: the block is drawable without a
+     * {@code mapFile}/{@code distanceRange}, carries its own bind-pose vertices and islands, and
+     * pairs an edge set with the island of the same object.
+     */
+    @Test
+    void version17ShipsEdgesInsteadOfAMapFile() {
+        InkSetInfo ink = InkSetInfo.fromJson(new JsonReader().parse("""
+            {
+              "bit": 0,
+              "enabled": true,
+              "preset": "object_outlines",
+              "width": 4.5,
+              "feather": 0.75,
+              "mapSize": 1024,
+              "vertices": [0, 0, 1, 0, 1, 1, 0, 1],
+              "islands": [
+                { "objectId": "leaf", "u0": 0.0, "v0": 0.0, "u1": 0.5, "v1": 0.5,
+                  "worldMinX": 0.0, "worldMinY": 0.0 },
+                { "objectId": "stem", "u0": 0.5, "v0": 0.0, "u1": 1.0, "v1": 0.5,
+                  "worldMinX": 0.0, "worldMinY": 0.0 }
+              ],
+              "objects": [
+                { "objectId": "leaf", "edges": [4294967297, 8589934594] },
+                { "objectId": "stem", "edges": [] }
+              ]
+            }
+            """));
+
+        assertNotNull(ink);
+        assertTrue(ink.baked(), "the block carries edges, so the runtime bakes the map");
+        assertTrue(ink.active(), "no map file is needed once the edges are there");
+        assertEquals(0, ink.maskBit() & ~1, "the stable bit still comes from the same field");
+        assertEquals(4, ink.vertices().length / 2, "four bind-pose vertices");
+        assertEquals(2, ink.islands().length);
+        assertEquals(1, ink.objects().length, "an object without edges is dropped");
+        assertEquals("leaf", ink.objects()[0].objectId());
+        assertEquals(2, ink.objects()[0].edges().length);
+        InkMapBake.Island island = ink.islandFor("leaf");
+        assertNotNull(island);
+        assertEquals(0.5f, island.u1(), 1e-6f);
+        assertNull(ink.islandFor("missing"));
+    }
+
+    @Test
+    void aBakedBlockWithoutTheEnabledBitIsStillInactive() {
+        InkSetInfo ink = InkSetInfo.fromJson(new JsonReader().parse(
+            "{\"bit\":-1,\"enabled\":true,\"objects\":[{\"objectId\":\"a\",\"edges\":[1]}]}"));
+        assertTrue(ink.baked());
+        assertFalse(ink.active());
+        assertEquals(0, ink.maskBit());
+    }
+
     private static int motif(String id) {
         return new InkSetInfo(0, true, null, 3f, 0.75f, true, 12f, 1f, 0f, 0f, 0f, 1f,
-            -1, id, 24f, "pattern_ink.png", 1024, 2f, 10f).motifCode();
+            -1, id, 24f, "pattern_ink.png", 1024, 2f, 10f, null, null, null, null).motifCode();
     }
 
     private static InkSetInfo parse() {
