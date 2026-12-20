@@ -86,6 +86,14 @@ animation never prevents the others from loading.
   blend factor `alpha` (`0` = `poseA`, `1` = `poseB`). A keyframe starts on its own pose at full
   weight (`alpha = 0`).
 * **Looping** clips wrap `stateTime` into `[0, totalDuration)`; negative times wrap too.
+* **Looping, phase-shifted** (no keyframe at `t = 0`): the head `[0, frames[0].startTime)` is the
+  **seam**. `sample` returns the **last** pose (shifted one cycle back) as `poseA` and the **first**
+  as `poseB`, blending linearly towards the first, so `t = 0` shows the last pose and
+  `t = frames[0].startTime` the first pose — the same wrap rule the editor's cyclic channel lookup
+  (`PositionEvaluator.channel`) uses, just with a cycle length of `totalDuration`. The step-frame
+  rules apply: a step frame at the end holds the last pose across the whole seam, a step frame at
+  the front snaps once the blend reaches `0.5`. Clips whose first keyframe sits at `0` (every
+  editor export) never enter the seam.
 * **Non-looping** clips clamp: before `0` they show the first pose, at or after `totalDuration` the
   last pose, which is held forever.
 * **Step frames** (`MeshKeyFrame.stepFrame`, from the export's `attachmentSteps`) are never blended:

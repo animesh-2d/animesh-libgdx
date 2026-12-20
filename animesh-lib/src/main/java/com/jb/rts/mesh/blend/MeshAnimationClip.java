@@ -205,6 +205,10 @@ public final class MeshAnimationClip {
      * <ul>
      *   <li><b>Looping:</b> {@code stateTime} is wrapped into {@code [0, totalDuration)} first, so
      *       any large or negative value is valid.</li>
+     *   <li><b>Looping, phase-shifted:</b> when the clip's first keyframe starts after {@code t = 0}
+     *       the head {@code [0, frames[0].startTime)} is the <b>seam</b>: {@link #atSeam} blends the
+     *       last pose (shifted one cycle back) into the first pose, so the clip neither holds the
+     *       first pose nor jumps — the same wrap rule the editor's cyclic channel lookup uses.</li>
      *   <li><b>Not looping:</b> times {@code <= 0} return the first pose ({@code alpha = 0}); times
      *       at or after {@link #totalDuration} return the last pose at full weight.</li>
      * </ul>
@@ -242,9 +246,15 @@ public final class MeshAnimationClip {
         if (looping && totalDuration > 0f) {
             t = t % totalDuration;
             if (t < 0f) t += totalDuration;
-        }
-        if (t <= 0f) {
+        } else if (t <= 0f) {
             return at(0, 0f, out);
+        }
+        if (looping && t < frames.get(0).startTime) {
+            // Phase-shifted loop: the clip has no keyframe at t = 0, so the head is the seam
+            // between the last keyframe (virtually shifted one cycle back) and the first one.
+            // This mirrors the editor's cyclic channel lookup: t = 0 blends to the last pose,
+            // t = firstStart lands on the first pose, and the wrap stays continuous.
+            return atSeam(t, out);
         }
         if (!looping && t >= totalDuration) {
             return at(n - 1, 1f, out);
@@ -316,6 +326,44 @@ public final class MeshAnimationClip {
             out.frameIndexB = i;
             out.poseB = frame.poseName;
         }
+        out.alpha = alpha;
+        return out;
+    }
+
+    /**
+     * Samples the <b>seam</b> of a phase-shifted looping clip: the window
+     * {@code [0, frames[0].startTime)} that has no keyframe of its own.
+     *
+     * <p>The last keyframe is shifted one cycle back (to {@code lastStart - totalDuration}) and
+     * blended into the first keyframe at its {@code startTime}, exactly like the editor's cyclic
+     * channel lookup: {@code poseA} is the <b>last</b> pose, {@code poseB} the <b>first</b> one, and
+     * {@code alpha} is the weight of the first. {@code t = 0} therefore shows the last pose (where
+     * the previous cycle ended) and {@code t = startTime} the first pose, with no hold and no jump.
+     * The seam honours the same step-frame contract as an ordinary interval: a step frame at the
+     * end holds its pose for the whole seam, a step frame at the front snaps once the weight
+     * reaches its half. Never allocates.
+     */
+    private SampleResult atSeam(float t, SampleResult out) {
+        int n = frames.size;
+        MeshKeyFrame first = frames.get(0);
+        MeshKeyFrame last = frames.get(n - 1);
+        float tPrev = last.startTime - totalDuration;
+        float span = first.startTime - tPrev;
+        float alpha = span > 0f ? (t - tPrev) / span : 0f;
+        if (alpha < 0f) alpha = 0f;
+        if (alpha > 1f) alpha = 1f;
+        if (last.stepFrame) {
+            alpha = 0f;
+        } else {
+            alpha = last.interpolation.apply(alpha);
+            if (first.stepFrame && alpha >= 0.5f) {
+                alpha = 1f;
+            }
+        }
+        out.frameIndexA = n - 1;
+        out.poseA = last.poseName;
+        out.frameIndexB = 0;
+        out.poseB = first.poseName;
         out.alpha = alpha;
         return out;
     }

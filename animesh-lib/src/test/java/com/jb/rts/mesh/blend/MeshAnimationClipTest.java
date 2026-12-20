@@ -232,6 +232,86 @@ class MeshAnimationClipTest {
         assertEquals("t_walk_0", clip.loopPose());
     }
 
+    /**
+     * An export whose {@code sway} animation has no keyframe at {@code t = 0}: the two authored
+     * frames sit at {@code 0.3 s} and {@code 1.3 s} (a phase-shifted loop, like a clip whose
+     * channels were authored around the middle of the cycle).
+     */
+    private static MeshExport phaseShiftedExport() {
+        String json = """
+                {
+                  "name": "t",
+                  "colors": [ { "name": "a", "red": 255, "green": 0, "blue": 0, "alpha": 1.0 } ],
+                  "vertices": [
+                    { "x": 0.0, "y": 0.0, "z": 0.0 }, { "x": 1.0, "y": 0.0, "z": 0.0 },
+                    { "x": 0.0, "y": 1.0, "z": 0.0 }, { "x": 1.0, "y": 1.0, "z": 0.0 }
+                  ],
+                  "objects": [ { "name": "o", "triangles": [
+                    { "vertices": [0, 1, 2], "colors": [0, 0, 0] },
+                    { "vertices": [0, 2, 3], "colors": [0, 0, 0] } ] } ],
+                  "animations": [
+                    { "name": "sway", "looping": true, "fps": 4,
+                      "frameTimes": [0.3, 1.3],
+                      "frames": [
+                        { "name": "a", "offsets": %s },
+                        { "name": "b", "offsets": %s } ] }
+                  ]
+                }
+                """.formatted(ZERO_OFFSETS, ZERO_OFFSETS);
+        return MeshExportLoader.loadFromString(json);
+    }
+
+    @Test
+    void loopingClipWithoutAKeyAtZeroWrapsItsHeadAcrossTheSeam() {
+        MeshAnimationClip clip = MeshAnimationClip.fromExport(phaseShiftedExport(), "sway", true);
+        SampleResult out = new SampleResult();
+
+        assertEquals(0.3f, clip.frames.get(0).startTime, 1e-6f);
+        assertEquals(1.3f, clip.totalDuration, 1e-6f);
+
+        // t = 0 is the seam: the last pose (shifted one cycle back) at full weight.
+        clip.sample(0f, out);
+        assertEquals(1, out.frameIndexA, "the seam starts on the last keyframe");
+        assertEquals(0, out.frameIndexB, "and blends into the first keyframe");
+        assertEquals("t_sway_1", out.poseA);
+        assertEquals("t_sway_0", out.poseB);
+        assertEquals(0f, out.alpha, 1e-6f);
+
+        // Halfway through the head the seam blends linearly from the last to the first pose.
+        clip.sample(0.15f, out);
+        assertEquals("t_sway_1", out.poseA);
+        assertEquals("t_sway_0", out.poseB);
+        assertEquals(0.5f, out.alpha, 1e-5f);
+
+        // From the first keyframe on, the ordinary timeline sampling takes over.
+        clip.sample(0.3f, out);
+        assertEquals("t_sway_0", out.poseA);
+        assertEquals(0f, out.alpha, 1e-6f);
+
+        // A full cycle later the clip is back in its seam — identical to t = 0, no jump.
+        clip.sample(clip.totalDuration, out);
+        assertEquals("t_sway_1", out.poseA);
+        assertEquals(0f, out.alpha, 1e-6f);
+        clip.sample(clip.totalDuration + 0.15f, out);
+        assertEquals("t_sway_0", out.poseB);
+        assertEquals(0.5f, out.alpha, 1e-5f);
+    }
+
+    @Test
+    void nonLoopingClipWithoutAKeyAtZeroStillClampsToItsFirstPose() {
+        MeshAnimationClip clip = MeshAnimationClip.fromExport(phaseShiftedExport(), "sway", false);
+        SampleResult out = new SampleResult();
+
+        clip.sample(0f, out);
+        assertEquals("t_sway_0", out.poseA, "a one-shot clip holds its first pose before the key");
+        assertEquals(0f, out.alpha, 1e-6f);
+
+        clip.sample(0.8f, out);
+        assertEquals("t_sway_0", out.poseA);
+        assertEquals("t_sway_1", out.poseB);
+        assertEquals(0.5f, out.alpha, 1e-5f, "the interior interval is unchanged");
+    }
+
     @Test
     void sampleReusesTheResultInstance() {
         MeshAnimationClip clip = MeshAnimationClip.fromExport(sampleExport(), "walk", true);
