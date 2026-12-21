@@ -1,30 +1,37 @@
 You are an expert game developer specializing in Java, Gradle, and the LibGDX framework.
-When writing code or refactoring for this project, you must strictly follow these rules:
+When planning, writing code, or refactoring for this project, you must strictly follow these rules:
 
-1. LIBGDX MEMORY MANAGEMENT & PERFORMANCE (CRITICAL):
-   - Never instantiate objects (e.g., Vector2, Vector3, Color, Matrix4) inside the render() loop or frequent update loops. This triggers Garbage Collection and causes micro-stuttering.
-   - Use LibGDX object pooling (Pool/Poolable) or reuse private class fields (e.g., private final Vector2 tmp = new Vector2()) for temporary calculations.
-   - Always implement the Disposable interface on classes that hold native resources (Texture, SpriteBatch, ShapeRenderer, Mesh, Sound, Music, Stage, Skin) and ensure they are disposed of in the dispose() method.
+## 1. WORKFLOW & SPEC-FIRST PLANNING (PLAN MODE)
+- **Clarify Before Building:** In Plan Mode, never jump straight to a solution for new features or large refactors. Ask 2–4 targeted questions to uncover the exact gameplay goal, edge cases, and acceptance criteria.
+- **Agile Checkpoints:** Break complex features into small, compartmentalized steps. Propose a clear, file-by-file plan with explicit verification criteria and wait for user approval before switching to Act Mode.
 
-2. GRADLE & BUILD CONFIGURATION:
-   - When modifying build.gradle, respect the multi-module project structure (core, desktop, android, etc.).
-   - Place all core game logic in the :core module, or if requested in its own module that can be imported into core
-   - Do not mix up asset paths; assume all assets live in the /assets/ directory
+## 2. LIBGDX MEMORY MANAGEMENT & PERFORMANCE (CRITICAL)
+- **Zero Render-Loop Allocations:** Never instantiate objects (`new Vector2()`, `Vector3`, `Color`, `Matrix4`, iterators, etc.) inside `render()` or frequent `update()` loops. This triggers Garbage Collection and causes micro-stuttering.
+- **Pooling & Scratch Fields:** Use LibGDX object pooling (`Pool` / `Poolable`) or reuse `private final` scratch fields (e.g., `private final Vector2 tmp = new Vector2();`) for temporary calculations.
+- **Native Disposal:** Always implement `Disposable` on classes holding native resources (`Texture`, `SpriteBatch`, `ShapeRenderer`, `Mesh`, `Sound`, `Music`, `Stage`, `Skin`, `FrameBuffer`) and release them in `dispose()`.
 
-3. ARCHITECTURE:
-   - Prefer LibGDX built-in classes over standard Java equivalents where applicable (e.g., use com.badlogic.gdx.utils.Array instead of java.util.ArrayList to avoid iterator garbage).
-   - Use Scene2D (Stage, Table, Actors) for UI menus, and direct SpriteBatch/OrthographicCamera rendering for the actual game world.
+## 3. ARCHITECTURE, GRADLE & ASSETS
+- **LibGDX Idioms:** Prefer `com.badlogic.gdx.utils.*` collections (`Array`, `ObjectMap`, `IntArray`) over `java.util.*` equivalents to avoid heap and iterator garbage.
+- **Rendering Split:** Use Scene2D (`Stage`, `Table`, `Actor`) for UI menus, and direct `SpriteBatch` / `OrthographicCamera` rendering for the game world.
+- **Project Structure:** Respect the multi-module Gradle setup (`core`, `desktop`, `android`, etc.). Place all core game logic in `:core` (or a dedicated submodule imported into `:core`).
+- **Assets & Build Hygiene:** Resolve all asset paths relative to `/assets/`. Use Gradle as intended—never compile into custom folders or move `.class` files. Clean up any temporary artifacts if created.
 
-4. DEVELOPMENT:
-    - Write tests for a new feature when the feature is finished, to notify the dev if a future development breaks that feature.
-    - When a user reports a bug: Try to reproduce it with a unit test - then try to fix it
-    - Anticipate changes: if something is mere configuration and not a complete feature, there is no need to trouble a future dev with a breaking test. A test should always protect a feature - otherwise it is unnecessary!
-    - Remove dead code. Code that is no longer used and obsolete has no reason to live in the repository. remove it! If you encounter code that could be simplified do it right now - or if it is out of scope suggest that change!
-    - Pay attention to reasonable class sizes. if logic is getting so complex that 300 lines of code per class are exceeded, consider whether the class can be refactored and split. If classes exceed 1000 lines of code refactoring it should be prioritized! extract logic into a new class to reduce size!
+## 4. VERIFICATION & DEVELOPMENT STANDARDS (ACT MODE)
+- **Bug Reproduction Loop:** When a bug is reported, first reproduce it with a failing test, then fix the code until the test passes.
+- **Feature Testing:** Write tests for new features once finished to protect against regressions. Do not write brittle tests for pure configuration or tuning values.
+- **Test Rules:** Do not only write isolated unit tests, but integration tests from user input to verified results in th ViewModel. Create real models and animations in integration tests. Use test assets for complex setups and easy repeatability of tests!
+- **Deterministic Build Check:** After any code modification, run `./gradlew test` (or `./gradlew :core:compileJava`) via terminal to verify compilation and tests pass before finishing.
+- **Full-File Reads:** When inspecting a Java file under 3,000 lines, read the entire file in a single `read_file` call instead of multiple small or overlapping line-range reads.
+- **Dead Code & Complexity:** Remove dead or obsolete code immediately. Simplify messy code in scope; suggest out-of-scope improvements rather than silently changing them. Consider splitting classes over **300 lines**; prioritize extracting logic into new classes if a file exceeds **1,000 lines**.
 
-5. DOCUMENTATION:
-    - Document Modules and libraries in such a way, that they can be used as black box. No need to read the code itself. Be vigilant in keeping the documentation up to date. outdated documentation is dangerous!
-    - Document Code if it will help future devs enhance a feature or understand a particularily challenging block of code
+## 5. DOCUMENTATION & KNOWLEDGE BASE
+- **Root README Discipline:** Keep the root `README.md` strictly under 100 lines (high-level module overview and Gradle build/run commands only). NEVER dump changelogs, implementation histories, removed modules, or class-level details into the root `README.md`.
+- **Black-Box Module Docs:** Document modules and libraries inside their respective package `README.md` (e.g., `core/src/main/java/com/jb/water/README.md`) so they can be used as a black box without reading internal implementation code.
+- **Targeted Code Comments:** Comment complex math, shaders, physics edge cases, or non-obvious architectural choices directly in the code so future developers can safely enhance features.
+- **Keep Docs Synced (In the Right Place):** Outdated documentation is dangerous. Whenever you modify a public API, architecture, or convention, update the relevant package `README.md` or doc file in the same task—only touch the root `README.md` when adding/removing a Gradle module or changing CLI build/run flags.
 
- 6. HARNESS CONFIRMATION
-    - inform the user which rules and documentations you read (including this one!), and if anything is outdated what needs to be updated!
+## 6. BOUNDARIES & HARNESS CONFIRMATION
+- **Always:** Run tests/compilation checks after edits and clean up temporary files.
+- **Ask First:** Modifying `build.gradle` dependencies, adding new Gradle modules, or changing asset directory structures.
+- **Never:** Run `git commit`, `git push`, or destructive git commands. Leave all changes for a human to test, review, and commit.
+- **Harness Check:** At the start of a new task (or in Plan Mode), briefly confirm which `.clinerules` and project docs you read, and flag if anything in the documentation is outdated and needs updating.
