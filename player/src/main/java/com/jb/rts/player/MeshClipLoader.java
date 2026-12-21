@@ -48,6 +48,14 @@ import java.util.Map;
  *       blending for the clips that <em>do</em> fit the skin.</li>
  * </ul>
  *
+ * <p><b>The rest pose is not an animation.</b> Every export carries its default (bind) pose as an
+ * extra pose group named {@code rest} ({@code MeshExportLoader.REST_POSE_NAME}); a bone-less export
+ * gets the same group for its default pose through {@link ClipBakePlan.Group#bindPose()}. It is
+ * baked like any other group (one identity frame on the shared skin when the export has bones, so
+ * it can be crossfaded with the skinned clips) but the {@link PlayerClip} it becomes is flagged
+ * {@link PlayerClip#synthetic}: {@link PlayerClip#playable(List)} drops it, which is the list the
+ * player lists, pages through and feeds to its state machine.</p>
+ *
  * <p>A loader instance is single-use: construct it, read {@link #result()}, then keep it around as
  * the owner of the texture and dispose it with {@link #dispose()} — after disposing every
  * {@link PlayerClip#group} of the result. A failed load throws and leaves no batches behind.</p>
@@ -69,7 +77,11 @@ public final class MeshClipLoader {
         public final MeshExport export;
         /** The static mesh of a {@code .vat} file, or {@code null} for a JSON export. */
         public final VatMeshData vatMesh;
-        /** One entry per animation, in export order. */
+        /**
+         * One entry per animation group, in export order — including the export's synthetic rest
+         * (bind) pose, which {@link PlayerClip#synthetic} flags; {@link PlayerClip#playable(List)}
+         * drops it.
+         */
         public final List<PlayerClip> clips;
 
         Loaded(MeshExport export, VatMeshData vatMesh, List<PlayerClip> clips) {
@@ -165,7 +177,11 @@ public final class MeshClipLoader {
         return new Loaded(export, vatMesh, clips);
     }
 
-    /** The loaded clips, in export order. */
+    /**
+     * The loaded clips, in export order. The export's synthetic rest (bind) pose is included and
+     * flagged {@link PlayerClip#synthetic} — build the animation list with
+     * {@link PlayerClip#playable(List)} so it never shows up as a playable animation.
+     */
     public List<PlayerClip> clips() {
         return clips;
     }
@@ -511,7 +527,8 @@ public final class MeshClipLoader {
                     group = new VatInstancedMesh(restMesh, animation, copies,
                         textureFor(restMesh));
                     Gdx.app.log("MeshClipLoader", "  -> VAT rest group '" + name + "' created ("
-                        + restSkin.boneCount() + " matrix rows, 1 frame" + colorInfo(group) + ")");
+                        + restSkin.boneCount() + " matrix rows, 1 frame" + colorInfo(group)
+                        + ", bind pose - not listed as an animation)");
                 } else {
                     if (groupPlan.reason() != null) {
                         Gdx.app.log("MeshClipLoader", "  pose fallback '" + name + "': "
@@ -525,7 +542,8 @@ public final class MeshClipLoader {
                     + name + "': " + error);
             }
             result.add(new PlayerClip(name,
-                group != null ? group.animation().frameCount() : frames.size(), group, error));
+                group != null ? group.animation().frameCount() : frames.size(), group, error,
+                groupPlan.bindPose()));
         }
         if (sharedSkin != null) {
             Gdx.app.log("MeshClipLoader", "Shared skin: " + sharedSkin.boneCount()

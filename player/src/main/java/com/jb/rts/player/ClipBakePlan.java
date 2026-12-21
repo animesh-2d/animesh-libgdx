@@ -28,7 +28,8 @@ import java.util.Map;
  *       share the export's one widened skin ({@link VatVertexOffsetBaker#bakeAll}) and can be
  *       blended.</li>
  *   <li>{@link Kind#REST} — the skinned export's {@code rest} pose: one identity frame on the
- *       shared skin.</li>
+ *       shared skin. It is the bind pose, not an authored animation: the player never lists it
+ *       (see {@link Group#bindPose()}), it only keeps the default pose available for blending.</li>
  *   <li>{@link Kind#POSE} — everything else (bone-less export, missing clip, unalignable clip);
  *       baked on its own through {@link com.jb.rts.mesh.vat.VatPoseBaker}, no blending.</li>
  * </ul>
@@ -60,7 +61,19 @@ final class ClipBakePlan {
      * @param reason why the group is not skinned ({@code null} for skinned/rest groups)
      */
     record Group(String name, List<BlendableMesh> frames, Kind kind, MeshSkinClip clip,
-                 String reason) {}
+                 String reason) {
+
+        /**
+         * True when this group is the export's <b>synthetic rest (bind) pose</b>, not an authored
+         * animation: the skinned export's {@link Kind#REST} group, or the pose-path group named
+         * {@code rest} ({@link MeshExportLoader#REST_POSE_NAME}) a bone-less export gets for its
+         * default pose. {@link MeshClipLoader} marks such a clip {@code synthetic}, so the player
+         * neither lists nor plays it, while the batch stays usable as a blend partner.
+         */
+        boolean bindPose() {
+            return kind == Kind.REST || MeshExportLoader.REST_POSE_NAME.equals(name);
+        }
+    }
 
     private final List<Group> groups;
     private final List<Group> skinned;

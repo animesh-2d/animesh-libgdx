@@ -62,6 +62,13 @@ import java.util.List;
  * between the bundled examples (and everything opened so far), <b>Load…</b> opens another export,
  * and the <b>Close</b> button (or <b>Esc</b>) exits the player.
  *
+ * <p><b>The export's rest pose is not an animation.</b> An Animesh export carries its default
+ * (bind) pose as an extra pose group named {@code rest}. The loader keeps that clip — it shares the
+ * export's skin and mesh, so {@link com.jb.rts.player.AnimationBlend} can crossfade it with a
+ * skinned clip, and a file that has nothing else still draws its mesh — but the player never lists
+ * or plays it: the state graph, the panel's trigger buttons, the HUD counter and the arrow keys only
+ * see the animations the export really declares (see {@link PlayerClip#listed(List)}).</p>
+ *
  * <p><b>Parameter panel</b> (top-left, collapsible, see {@link MeshPlayerControls}):</p>
  * <ul>
  *   <li><b>Count (Enter)</b> — how many copies are drawn (<b>1</b> on startup). Type a number and
@@ -216,7 +223,21 @@ public class MeshPlayer extends PlayerScreen {
     private int currentIndex = 0;
 
     private MeshExport export;
+
+    /**
+     * The <b>playable</b> clips of the loaded file, in export order: everything the player lists,
+     * pages through and feeds to the state machine. The export's synthetic rest (bind) pose is not
+     * part of it (see {@link #allClips}).
+     */
     private List<PlayerClip> anims = new ArrayList<>();
+
+    /**
+     * Every clip the loader built, <b>including</b> the synthetic rest (bind) pose that {@link #anims}
+     * leaves out. It owns the batches — this is what gets disposed and re-paletted — and it keeps
+     * the bind pose available as a blend partner for the skinned clips. A file that carries nothing
+     * but a bind pose falls back to it in {@link #anims} so the mesh still shows.
+     */
+    private List<PlayerClip> allClips = new ArrayList<>();
     private float[] bounds = new float[4]; // minX, minY, maxX, maxY
 
     /**
@@ -962,7 +983,8 @@ public class MeshPlayer extends PlayerScreen {
     private void refreshPalette() {
         ColorPalette palette = currentPalette();
         if (palette == null) return;
-        for (PlayerClip anim : anims) {
+        // Every batch, the hidden bind pose included: it shares the palette and can be blended in.
+        for (PlayerClip anim : allClips) {
             if (anim.group != null) {
                 anim.group.refreshPalette(palette);
                 // The pattern atlas stores indices; its 256-wide row 0 must be re-uploaded too.
@@ -1469,7 +1491,9 @@ public class MeshPlayer extends PlayerScreen {
             Gdx.app.log("MeshPlayer", "Cannot set title: Mesh Player — "
                 + MeshFileResolver.shortName(path));
         }
-        Gdx.app.log("MeshPlayer", "Loaded '" + path + "': " + anims.size() + " animation(s).");
+        int hidden = allClips.size() - anims.size();
+        Gdx.app.log("MeshPlayer", "Loaded '" + path + "': " + anims.size() + " animation(s)"
+            + (hidden > 0 ? " (+ " + hidden + " bind pose hidden)" : "") + ".");
     }
 
 
@@ -1486,12 +1510,13 @@ public class MeshPlayer extends PlayerScreen {
      * @return {@code true} when the file was loaded; on failure the error is in {@link #loadError}
      */
     private boolean loadClips(String path) {
-        for (PlayerClip clip : anims) if (clip.group != null) clip.group.dispose();
+        for (PlayerClip clip : allClips) if (clip.group != null) clip.group.dispose();
         if (clipLoader != null) {
             clipLoader.dispose();
             clipLoader = null;
         }
         anims = new ArrayList<>();
+        allClips = new ArrayList<>();
         export = null;
         vatMesh = null;
         loaded = false;
@@ -1502,7 +1527,11 @@ public class MeshPlayer extends PlayerScreen {
             MeshClipLoader.Loaded result = clipLoader.result();
             export = result.export;
             vatMesh = result.vatMesh;
-            anims = result.clips;
+            allClips = result.clips;
+            // The export's rest pose is the default (bind) pose, not an animation: it stays in
+            // `allClips` (disposal, palette, blending) but is never listed or played. A file with
+            // nothing but a bind pose keeps it, so a static export still draws its mesh.
+            anims = PlayerClip.listed(result.clips);
             float[] box = clipLoader.bounds();
             bounds[0] = box[0];
             bounds[1] = box[1];
@@ -1523,8 +1552,9 @@ public class MeshPlayer extends PlayerScreen {
         } catch (RuntimeException e) {
             loadError = e.getMessage() != null ? e.getMessage() : e.toString();
             Gdx.app.error("MeshPlayer", "Failed to load '" + path + "': " + loadError, e);
-            for (PlayerClip clip : anims) if (clip.group != null) clip.group.dispose();
+            for (PlayerClip clip : allClips) if (clip.group != null) clip.group.dispose();
             anims = new ArrayList<>();
+            allClips = new ArrayList<>();
             export = null;
             vatMesh = null;
             return false;
@@ -1714,7 +1744,7 @@ public class MeshPlayer extends PlayerScreen {
     protected void onDispose() {
         blend.dispose();
         background.dispose();
-        for (PlayerClip a : anims) if (a.group != null) a.group.dispose();
+        for (PlayerClip a : allClips) if (a.group != null) a.group.dispose();
         if (clipLoader != null) {
             clipLoader.dispose();
             clipLoader = null;

@@ -102,9 +102,12 @@ class VatInkGlTest {
      * fragment of the fixture quad is inside {@code halfWidth} of the stroke.
      */
     private static InkSetInfo solidInk(int paletteIndex, float r, float g, float b) {
+        // The last four components (mapRect, vertices, islands, objects) belong to the version-17
+        // bake data; the fixture drives the outline from the map file alone, exactly like the
+        // library's own InkSetInfoTest does.
         return new InkSetInfo(0, true, "manual", 1f, 0.02f, false, 0f, 1f,
             r, g, b, 1f, paletteIndex, InkSetInfo.MOTIF_SOLID, 24f,
-            InkSetInfo.DEFAULT_MAP_FILE, 32, 1f, 1f);
+            InkSetInfo.DEFAULT_MAP_FILE, 32, 1f, 1f, null, null, null, null);
     }
 
     /** Renders with the mask {@link VatInstancedMesh#setInkAssets} leaves behind (ink bit set). */

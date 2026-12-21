@@ -60,7 +60,7 @@ faded out while a transition runs — the instance count and fps (bottom-left) a
 ## Bundled assets
 
 ```
-assets/meshes/fire-export.json      the fire example (2 animations: rest, idle)
+assets/meshes/fire-export.json      the fire example (animation: idle)
 assets/meshes/fire_texture.png      its model texture (referenced by "textureFile")
 assets/skin/                        Scene2D skin (uiskin.json/.atlas/.png)
 assets/fonts/NotoSans-Regular.ttf   the UI font generated at runtime (gdx-freetype)
@@ -74,11 +74,18 @@ real editor output the library's tests read — is bundled straight into the jar
 source set in [`build.gradle`](build.gradle), landing there as `meshes/<file>.json`:
 
 ```
-meshes/dino_longneck-export.json    skinned: walk + die — the export played on startup
-meshes/fire-export.json             rest + idle, textured (from ./assets)
+meshes/dino_longneck-export.json    skinned: walk, run, die — the export played on startup
+meshes/fire-export.json             idle, textured (from ./assets)
 meshes/tree_redwood-export.json     pose animation, no bones
 meshes/test animation-export.json   skinned, animated vertex colours
 ```
+
+Every export also carries its **default (bind) pose** as an extra pose group called `rest`. The
+loader still builds that clip — it shares the export's skin and mesh, so it can be crossfaded with a
+skinned clip, and a file with nothing but a bind pose (like `tree_redwood-export.json`) still draws
+its mesh — but the player never lists or plays it: the state graph, the panel's trigger buttons, the
+HUD counter (`n/N  name`) and the arrow keys only see the animations the export really declares
+(`PlayerClip#listed`).
 
 `MeshPlayer.BUNDLED_EXAMPLES` names them, `MeshPlayer.DEFAULT_EXAMPLE` is its first entry (the dino,
 played on startup) and the export selector offers them; `BundledExamplesTest` fails when that

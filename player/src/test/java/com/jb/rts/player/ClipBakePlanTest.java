@@ -163,6 +163,8 @@ class ClipBakePlanTest {
         assertNull(rest.reason());
         assertFalse(plan.skinnedGroups().contains(rest),
             "the rest group is not part of the shared bakeAll call");
+        assertTrue(rest.bindPose(), "the rest group is the bind pose, not an authored animation");
+        assertFalse(groupNamed(plan, "walk").bindPose(), "a clipped animation is not the bind pose");
     }
 
     @Test
@@ -181,6 +183,13 @@ class ClipBakePlanTest {
             assertEquals(ClipBakePlan.Kind.POSE, group.kind(), group.name());
             assertTrue(group.reason().contains("no skin"), group.reason());
         }
+        // The pose path has no REST kind, so the bind pose is recognised by its reserved name:
+        // exactly one group of a bone-less export is the default pose, never an animation.
+        int bindPoses = 0;
+        for (ClipBakePlan.Group group : plan.groups()) {
+            if (group.bindPose()) bindPoses++;
+        }
+        assertEquals(1, bindPoses, "only the export's rest pose is the bind pose");
     }
 
     @Test
